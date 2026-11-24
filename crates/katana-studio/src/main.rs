@@ -9,10 +9,12 @@
 //! `haze sysex-dump [port]`  read-only SysEx report of the amp on USB, for unsupported models
 //! `haze import-ir <wav|dir>` copy cabinet IRs (e.g. a Tone3000 pack) into the IR library
 //! `haze list-ir`            print the IR library
-//! `haze tone3000`           pick an IR pack on TONE3000 in the browser, download it into the library
+//! `haze tone3000 [--amp]`   pick an IR pack (or a NAM amp capture) on TONE3000 in the browser, download it into the library
 //! `haze derive <base> <name> BLOCK.PRM=value…`  new tone from a copy of <base>, saved to the library
 //! `haze dsp-render out.wav [s]` render the DI riff through the PC DSP chain
 //! `haze dsp-probe [input]`  open the audio device muted for 3 s, report callback load
+//! `haze dsp-probe --nam <file.nam|standard|lite|feather|nano> [input]`  the same with a NAM capture as the amp
+//! `haze nam-bench [file.nam|size …]`  offline chain CPU at 48 kHz / 64 frames, modelled amp vs NAM captures
 //! `haze dsp-devices`        list selectable audio inputs / outputs
 //! `haze --png out.png [--tab N] [--hover X,Y] [--size WxH]`  render one frame offscreen (CPU renderer) for visual checks
 //! `haze snapshot-check <dir> [--update]`  render the fixed views against a fixture library, compare with goldens
@@ -145,13 +147,29 @@ fn main() {
             }
         }
         Some("dsp-probe") => {
-            // open the real audio device for 3 s with the output muted: proves cpal I/O + load
+            // open the real audio device for 3 s with the output muted: proves cpal I/O + load.
+            // `--nam file.nam` (or `--nam standard|lite|feather|nano`): with a NAM capture as the amp
+            let mut rest: Vec<String> = args[1..].to_vec();
+            let nam = rest.iter().position(|a| a == "--nam").map(|i| {
+                rest.remove(i);
+                if i < rest.len() { rest.remove(i) } else { "standard".into() }
+            });
             let p = std::sync::Arc::new(haze_dsp::Params::default());
             p.set(haze_dsp::P::Source, 1.0);
             p.set(haze_dsp::P::OutGainDb, -120.0);
-            let cfg = haze_dsp::Config { input: args.get(1).cloned(), ..Default::default() };
-            match haze_dsp::Engine::start(p, &cfg) {
-                Ok(e) => {
+            let cfg = haze_dsp::Config { input: rest.first().cloned(), ..Default::default() };
+            match haze_dsp::Engine::start(p.clone(), &cfg) {
+                Ok(mut e) => {
+                    if let Some(spec) = &nam {
+                        match nam_model(spec, e.fs()) {
+                            Ok(a) => {
+                                println!("NAM: {} ({}, {} MAC/sample)", a.name, a.model.architecture, a.model.macs);
+                                e.send(haze_dsp::Cmd::SetNam(Some(Box::new(a))));
+                                p.set(haze_dsp::P::NamOn, 1.0);
+                            }
+                            Err(err) => eprintln!("NAM: {err}"),
+                        }
+                    }
                     println!("{:?}", e.info);
                     let mut worst = 0f32;
                     for _ in 0..30 {
@@ -161,6 +179,35 @@ fn main() {
                     println!("callback load peak {:.1}%, xruns {}", worst * 100.0, e.meters.xruns.load(std::sync::atomic::Ordering::Relaxed));
                 }
                 Err(e) => eprintln!("engine: {e}"),
+            }
+        }
+        Some("nam-bench") => {
+            // offline: the whole chain at 48 kHz in 64-frame callbacks, modelled amp vs captures
+            let (fs, block, secs) = (48000.0, 64, 5.0);
+            let budget = block as f64 / fs as f64;
+            // best of three runs: other load on the machine only ever adds time
+            let best = |f: &dyn Fn() -> (f64, f64)| (0..3).map(|_| f()).fold((f64::MAX, 0.0), |a, b| if b.0 < a.0 { b } else { a });
+            let base = best(&|| haze_dsp::nam::bench_chain(None, fs, block, secs));
+            println!("48 kHz, {block} frames ({:.3} ms per callback), best of 3 × {secs} s of audio", budget * 1e3);
+            let row = |name: &str, macs: usize, (cpu, audio): (f64, f64)| {
+                println!(
+                    "{name:<28} {macs:>6} MAC/sample  {:>7.1} µs/callback  {:>5.1} % of one core",
+                    cpu / (audio / budget) * 1e6,
+                    cpu / audio * 100.0
+                )
+            };
+            row("modelled amp (no NAM)", 0, base);
+            let specs: Vec<String> = if args.len() > 1 { args[1..].to_vec() } else { ["standard", "lite", "feather", "nano"].map(String::from).to_vec() };
+            for spec in specs {
+                match nam_model(&spec, fs) {
+                    Ok(_) => {
+                        let load = || nam_model(&spec, fs).expect("loaded once already");
+                        let a = load();
+                        let (name, macs) = (format!("{} ({})", a.name, a.model.architecture), a.model.macs);
+                        row(&name, macs, best(&|| haze_dsp::nam::bench_chain(Some(load()), fs, block, secs)));
+                    }
+                    Err(e) => eprintln!("{spec}: {e}"),
+                }
             }
         }
         Some("probe") => probe(&lib, args.get(1).map(String::as_str)),
@@ -204,7 +251,10 @@ fn main() {
                 eprintln!("brak HAZE_T3K_CLIENT_ID (klucz publiczny z tone3000.com/settings)");
                 std::process::exit(2);
             };
-            match t3k::pick_ir(&irlib::dir(lib.root()), &id, &|m| eprintln!("{m}")) {
+            // `haze tone3000 --amp`: a NAM amp capture instead of an IR pack
+            let amp = args.iter().any(|a| a == "--amp");
+            let (dir, kind) = if amp { (irlib::nam_dir(lib.root()), t3k::Kind::Nam) } else { (irlib::dir(lib.root()), t3k::Kind::Ir) };
+            match t3k::pick(&dir, &id, kind, &|m| eprintln!("{m}")) {
                 Ok(p) => {
                     println!("{}", p.credit.line());
                     for f in &p.files {
@@ -397,4 +447,17 @@ fn run_gui(lib: Library) {
     app::App::install(&ui, lib);
     ui.run().expect("event loop");
     app::shutdown();
+}
+
+/// A `.nam` file, or a synthetic WaveNet of a NAM size name (random weights, same cost).
+fn nam_model(spec: &str, fs: f32) -> Result<haze_dsp::nam::NamAmp, String> {
+    let ch = match spec {
+        "standard" => 16,
+        "lite" => 12,
+        "feather" => 8,
+        "nano" => 4,
+        path => return haze_dsp::nam::NamAmp::load(std::path::Path::new(path), fs),
+    };
+    let m = haze_dsp::nam::NamModel::parse(haze_dsp::nam::synth_wavenet(ch, 1).as_bytes())?;
+    haze_dsp::nam::NamAmp::from_model(m, fs, format!("WaveNet {spec}"))
 }

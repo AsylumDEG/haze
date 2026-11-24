@@ -190,10 +190,12 @@ params! {
     DrumUser6 = 0.0,
     DrumUser7 = 0.0,
     TrainerTarget = 160.0,
+    /// AMP stage: play the loaded NAM capture (`Cmd::SetNam`) instead of the modelled amp
+    NamOn = 0.0,
 }
 
-const NAMED: usize = P::TrainerTarget as usize + 1;
-const _: () = assert!(DEFAULTS.len() == NAMED, "TrainerTarget must stay the last named parameter");
+const NAMED: usize = P::NamOn as usize + 1;
+const _: () = assert!(DEFAULTS.len() == NAMED, "NamOn must stay the last named parameter");
 
 /// EQ slots after the named parameters, addressed through `Params::eq`: 0 = EQ, 1 = EQ 2,
 /// 2 = a PARAMETRIC / GRAPHIC EQ in the MOD or FX slot. Each holds `EqKey` values.

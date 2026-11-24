@@ -292,6 +292,8 @@ export component MainWindow inherits Window {
     in property <string> ir-lib-summary;
     in property <string> ir-lib-empty;
     in property <bool> ir-lib-amps;
+    in property <string> ir-lib-folder;
+    in property <bool> ir-lib-nam-on;
     in-out property <int> ir-lib-tab;
     callback ir-lib-tab-picked(int);
     callback ir-lib-play(int, int);
@@ -1606,6 +1608,8 @@ export component MainWindow inherits Window {
         summary: ir-lib-summary;
         empty-text: ir-lib-empty;
         amps: ir-lib-amps;
+        folder: ir-lib-folder;
+        nam-on: ir-lib-nam-on;
         tab: ir-lib-tab;
         dismissed => {
             show-ir-lib = false;

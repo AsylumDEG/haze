@@ -100,7 +100,9 @@ pub fn render(lib: katana_core::Library, out: &str, tab: i32, hover: Option<(f32
     if let Some(z) = std::env::var("HAZE_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
         ui.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: z / 100.0 });
     }
-    if std::env::var_os("HAZE_IR_LIB").is_some() {
+    // HAZE_IR_LIB=1: IR library window, =2: its Amps tab
+    if let Ok(v) = std::env::var("HAZE_IR_LIB") {
+        ui.set_ir_lib_tab(if v == "2" { 1 } else { 0 });
         ui.invoke_ir_library();
     }
     if std::env::var_os("HAZE_KEYS").is_some() {

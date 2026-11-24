@@ -58,7 +58,11 @@ export component IrLibrary inherits Modal {
     // 0 cabinet IRs, 1 amp captures (NAM); the Amps tab shows when `amps` is true
     in property <bool> amps: false;
     in-out property <int> tab: 0;
+    in property <string> folder;
+    // a NAM capture plays as the amp (Amps tab: "Modelled amp" switches back)
+    in property <bool> nam-on;
     callback tab-picked(int);
+    // (pack, item); (-1, -1) = back to the modelled amp
     callback play(int, int);
     callback fav(int, int);
     callback trash(int);
@@ -102,6 +106,12 @@ export component IrLibrary inherits Modal {
                         root.tab-picked(i);
                     }
                 }
+            }
+            if root.tab == 1: Btn {
+                y: 4px;
+                text: "Modelled amp";
+                primary: !root.nam-on;
+                clicked => { root.play(-1, -1); }
             }
             Btn {
                 y: 4px;
@@ -241,7 +251,8 @@ export component IrLibrary inherits Modal {
         HorizontalLayout {
             spacing: 8px;
             Text {
-                text: "Click to play in the PC engine · ★ favourites stay on top · Trash keeps files in the library's trash folder";
+                text: (root.tab == 1 ? "Click to play as the PC engine's amp (NAM: WaveNet A1, LSTM) · " : "Click to play in the PC engine · ")
+                    + "★ favourites stay on top · Trash keeps files in the library's trash folder · " + root.folder;
                 color: T.text-3;
                 font-size: 11px;
                 overflow: elide;

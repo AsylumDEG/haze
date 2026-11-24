@@ -1,4 +1,9 @@
-//! TONE3000 cabinet IRs, through TONE3000's own picker ("Select flow", OAuth 2.0 + PKCE S256).
+//! TONE3000 cabinet IRs and NAM amp captures, through TONE3000's own picker ("Select flow",
+//! OAuth 2.0 + PKCE S256).
+//!
+//! Amps: `format=nam&gears=amp_amp-cab&architecture=1`. Haze plays the classic ("A1") WaveNet
+//! and LSTM captures (`haze_dsp::nam`); TONE3000's default "A2" architecture is not published
+//! as a spec, so only A1 files are asked for.
 //!
 //! One click: the system browser opens TONE3000's IR browser (`format=ir`); the user signs in
 //! there and picks a tone; TONE3000 redirects to a loopback listener here with a code and the
@@ -24,8 +29,24 @@ const PORT: u16 = 47823;
 pub const REDIRECT_URI: &str = "http://127.0.0.1:47823/tone3000";
 /// The picker waits this long for the user; the listener then gives the port back.
 const PICK_TIMEOUT: Duration = Duration::from_secs(600);
-/// An IR is tens of KB; anything this big is not one.
+/// An IR is tens of KB, a NAM capture a few hundred; anything this big is neither.
 const MAX_FILE: u64 = 8 << 20;
+
+/// What a pick brings: cabinet IRs (.wav) or amp captures (.nam).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Ir,
+    Nam,
+}
+
+impl Kind {
+    fn ext(self) -> &'static str {
+        match self {
+            Kind::Ir => "wav",
+            Kind::Nam => "nam",
+        }
+    }
+}
 
 pub fn client_id() -> Option<String> {
     std::env::var("HAZE_T3K_CLIENT_ID")
@@ -49,6 +70,15 @@ pub struct Credit {
     pub creator: String,
     pub license: String,
     pub url: String,
+    /// TONE3000 gear (`amp`, `amp-cab`, `full-rig`, …), empty for IRs
+    pub gear: String,
+}
+
+impl Credit {
+    /// The capture already has a cabinet in it (TONE3000 gear `amp-cab` / `full-rig`).
+    pub fn has_cab(&self) -> bool {
+        self.gear.contains("cab") || self.gear.contains("full")
+    }
 }
 
 impl Credit {
@@ -66,7 +96,7 @@ pub fn license_label(l: &str) -> String {
     }
 }
 
-fn sidecar(wav: &Path) -> PathBuf {
+pub fn sidecar(wav: &Path) -> PathBuf {
     wav.with_extension("t3k.json")
 }
 
@@ -79,6 +109,7 @@ pub fn credit(wav: &Path) -> Option<Credit> {
         creator: v["creator"].as_str()?.into(),
         license: v["license"].as_str().unwrap_or("").into(),
         url: v["url"].as_str().unwrap_or("").into(),
+        gear: v["gear"].as_str().unwrap_or("").into(),
     })
 }
 
@@ -132,8 +163,8 @@ fn query(q: &str, key: &str) -> Option<String> {
     })
 }
 
-pub fn authorize_url(client_id: &str, challenge: &str, state: &str) -> String {
-    let p = [
+pub fn authorize_url(client_id: &str, challenge: &str, state: &str, kind: Kind) -> String {
+    let mut p = vec![
         ("client_id", client_id),
         ("redirect_uri", REDIRECT_URI),
         ("response_type", "code"),
@@ -141,9 +172,12 @@ pub fn authorize_url(client_id: &str, challenge: &str, state: &str) -> String {
         ("code_challenge_method", "S256"),
         ("state", state),
         ("prompt", "select_tone"),
-        ("format", "ir"),
         ("menubar", "true"),
     ];
+    match kind {
+        Kind::Ir => p.push(("format", "ir")),
+        Kind::Nam => p.extend([("format", "nam"), ("gears", "amp_amp-cab"), ("architecture", "1")]),
+    }
     let q: Vec<String> = p.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
     format!("{API}/oauth/authorize?{}", q.join("&"))
 }
@@ -268,7 +302,7 @@ pub fn safe(s: &str) -> String {
         .chars()
         .take(120)
         .collect();
-    if t.is_empty() { "IR".into() } else { t }
+    if t.is_empty() { "untitled".into() } else { t }
 }
 
 /// Parse the tone JSON into the credit.
@@ -281,19 +315,36 @@ pub fn credit_of(tone: &Value, id: u64) -> Credit {
         creator: creator.into(),
         license: tone["license"].as_str().unwrap_or("").into(),
         url: tone["url"].as_str().unwrap_or("").into(),
+        gear: match &tone["gear"] {
+            Value::String(g) => g.clone(),
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("_"),
+            _ => String::new(),
+        },
     }
 }
 
 /// Save one downloaded IR next to the others; identical bytes under the same name are kept.
 pub fn store(dir: &Path, base: &str, bytes: &[u8], credit: &Credit) -> Result<PathBuf, String> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(format!("{base}: not a .wav"));
+    store_kind(dir, base, bytes, credit, Kind::Ir)
+}
+
+/// The same for either kind: a .wav must be RIFF/WAVE, a .nam a model Haze can play.
+pub fn store_kind(dir: &Path, base: &str, bytes: &[u8], credit: &Credit, kind: Kind) -> Result<PathBuf, String> {
+    match kind {
+        Kind::Ir if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" => {
+            return Err(format!("{base}: not a .wav"));
+        }
+        Kind::Nam => {
+            haze_dsp::nam::NamModel::parse(bytes).map_err(|e| format!("{base}: {e}"))?;
+        }
+        _ => {}
     }
+    let ext = kind.ext();
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut dst = dir.join(format!("{base}.wav"));
+    let mut dst = dir.join(format!("{base}.{ext}"));
     let mut n = 2;
     while dst.exists() && std::fs::read(&dst).ok().as_deref() != Some(bytes) {
-        dst = dir.join(format!("{base} ({n}).wav"));
+        dst = dir.join(format!("{base} ({n}).{ext}"));
         n += 1;
     }
     std::fs::write(&dst, bytes).map_err(|e| e.to_string())?;
@@ -304,21 +355,26 @@ pub fn store(dir: &Path, base: &str, bytes: &[u8], credit: &Credit) -> Result<Pa
         "creator": credit.creator,
         "license": credit.license,
         "url": credit.url,
+        "gear": credit.gear,
     });
     std::fs::write(sidecar(&dst), serde_json::to_vec_pretty(&note).unwrap_or_default()).map_err(|e| e.to_string())?;
     Ok(dst)
 }
 
-/// The whole pick, blocking: run it off the UI thread. `say` reports progress.
-pub fn pick_ir(irs: &Path, client_id: &str, say: &dyn Fn(String)) -> Result<Picked, String> {
+/// The whole pick, blocking: run it off the UI thread. `say` reports progress. One pick of
+/// either kind into `dir` (`<library>/irs` or `<library>/nam`).
+pub fn pick(dir: &Path, client_id: &str, kind: Kind, say: &dyn Fn(String)) -> Result<Picked, String> {
     let verifier = rand_b64(32)?;
     let state = rand_b64(16)?;
     let listener = bind()?;
-    let url = authorize_url(client_id, &challenge(&verifier), &state);
+    let url = authorize_url(client_id, &challenge(&verifier), &state, kind);
     if !open_browser(&url) {
         eprintln!("open this in a browser: {url}");
     }
-    say("Pick an IR on TONE3000 in your browser…".into());
+    say(match kind {
+        Kind::Ir => "Pick an IR on TONE3000 in your browser…".into(),
+        Kind::Nam => "Pick an amp on TONE3000 in your browser…".into(),
+    });
     let (code, tone_id) = wait_redirect(&listener, &state)?;
     drop(listener);
 
@@ -339,13 +395,22 @@ pub fn pick_ir(irs: &Path, client_id: &str, say: &dyn Fn(String)) -> Result<Pick
 
     let tone = get_json(&a, &format!("{API}/tones/{tone_id}"), &token)?;
     let credit = credit_of(&tone, tone_id);
-    if tone["format"].as_str().is_some_and(|f| f != "ir") {
-        return Err(format!("“{}” is not an IR pack (format {})", credit.title, tone["format"]));
+    let want = match kind {
+        Kind::Ir => "ir",
+        Kind::Nam => "nam",
+    };
+    if tone["format"].as_str().is_some_and(|f| f != want) {
+        return Err(format!("“{}” is not a {want} tone (format {})", credit.title, tone["format"]));
     }
-    let models = get_json(&a, &format!("{API}/models?tone_id={tone_id}&page_size=300"), &token)?;
+    // amps: classic (A1) models only, the architecture Haze can play
+    let arch = if kind == Kind::Nam { "&architecture=1" } else { "" };
+    let models = get_json(&a, &format!("{API}/models?tone_id={tone_id}&page_size=300{arch}"), &token)?;
     let list = models["data"].as_array().cloned().unwrap_or_default();
     if list.is_empty() {
-        return Err(format!("“{}” has no files", credit.title));
+        return Err(match kind {
+            Kind::Ir => format!("“{}” has no files", credit.title),
+            Kind::Nam => format!("“{}” has no classic (A1) NAM models; Haze plays A1 WaveNet and LSTM captures", credit.title),
+        });
     }
     let mut files = vec![];
     for (i, m) in list.iter().enumerate() {
@@ -354,14 +419,20 @@ pub fn pick_ir(irs: &Path, client_id: &str, say: &dyn Fn(String)) -> Result<Pick
         let r = a.get(url).set("Authorization", &format!("Bearer {token}")).call().map_err(http_err)?;
         let mut bytes = vec![];
         r.into_reader().take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        let base = safe(&format!("{} - {}", credit.title, name.trim_end_matches(".wav")));
-        match store(irs, &base, &bytes, &credit) {
+        let stem = name.trim_end_matches(".wav").trim_end_matches(".nam");
+        // NAM sizes (standard / lite / feather / nano) share the model name: keep them apart
+        let stem = match m["size"].as_str().filter(|z| kind == Kind::Nam && !z.is_empty() && !stem.to_lowercase().contains(z)) {
+            Some(z) => format!("{stem} ({z})"),
+            None => stem.to_string(),
+        };
+        let base = safe(&format!("{} - {stem}", credit.title));
+        match store_kind(dir, &base, &bytes, &credit, kind) {
             Ok(p) => files.push(p),
             Err(e) => eprintln!("TONE3000: skipped {e}"),
         }
     }
     if files.is_empty() {
-        return Err(format!("“{}”: no .wav IRs among its files", credit.title));
+        return Err(format!("“{}”: no usable .{} files among its files", credit.title, kind.ext()));
     }
     Ok(Picked { files, credit })
 }
@@ -378,7 +449,9 @@ mod tests {
 
     #[test]
     fn authorize_url_is_encoded() {
-        let u = authorize_url("pk_1", "abc", "s/t");
+        let n = authorize_url("pk_1", "abc", "s", Kind::Nam);
+        assert!(n.contains("format=nam&gears=amp_amp-cab&architecture=1") && !n.contains("format=ir"));
+        let u = authorize_url("pk_1", "abc", "s/t", Kind::Ir);
         assert!(u.starts_with("https://www.tone3000.com/api/v1/oauth/authorize?client_id=pk_1&"));
         assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A47823%2Ftone3000"));
         assert!(u.contains("state=s%2Ft") && u.contains("prompt=select_tone") && u.contains("format=ir"));
@@ -427,7 +500,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let tone = serde_json::json!({
             "title": "Mesa 4x12", "license": "cc-by",
-            "user": {"username": "cabguy", "display_name": null}, "url": "https://www.tone3000.com/tones/x-1"
+            "user": {"username": "cabguy", "display_name": null}, "url": "https://www.tone3000.com/tones/x-1",
+            "gear": "cab"
         });
         let c = credit_of(&tone, 1);
         assert_eq!(c.line(), "Mesa 4x12 · by cabguy · CC-BY");
@@ -439,6 +513,13 @@ mod tests {
         // same bytes again: same file
         assert_eq!(store(&d, &safe("Mesa 4x12 - SM57: cap/edge"), &wav, &c).unwrap(), p);
         assert!(store(&d, "x", b"<html>not found</html>", &c).is_err());
+        // a .nam must be a model Haze can play; its note keeps the gear
+        let amp = Credit { gear: "amp-cab".into(), ..c.clone() };
+        assert!(store_kind(&d, "bad", b"{\"architecture\":\"ConvNet\"}", &amp, Kind::Nam).is_err());
+        let nam = haze_dsp::nam::synth_wavenet(4, 1);
+        let p = store_kind(&d, "Plexi - nano", nam.as_bytes(), &amp, Kind::Nam).unwrap();
+        assert_eq!(p.file_name().unwrap(), "Plexi - nano.nam");
+        assert!(credit(&p).unwrap().has_cab());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

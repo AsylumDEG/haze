@@ -13,6 +13,11 @@ pub fn dir(root: &Path) -> PathBuf {
     root.join("irs")
 }
 
+/// NAM amp captures (`.nam`, same `.t3k.json` credit notes), played as the PC engine's amp.
+pub fn nam_dir(root: &Path) -> PathBuf {
+    root.join("nam")
+}
+
 fn is_wav(p: &Path) -> bool {
     p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav"))
 }
@@ -281,6 +286,7 @@ mod tests {
             creator: "cabguy".into(),
             license: "cc-by".into(),
             url: "https://www.tone3000.com/tones/x-9".into(),
+            gear: String::new(),
         };
         let mut bytes = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
         bytes.extend([0u8; 32]);

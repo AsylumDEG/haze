@@ -32,6 +32,7 @@ const VIEWS: &[(&str, &[&str], &[(&str, &str)])] = &[
     ("practice", &[], &[("HAZE_PC_MODE", "1"), ("HAZE_PAGE", "6"), ("HAZE_FAKE_PRACTICE", "1")]),
     ("practice-amp", &[], &[("HAZE_PAGE", "6")]),
     ("ir-library", &[], &[("HAZE_IR_LIB", "1")]),
+    ("ir-library-amps", &[], &[("HAZE_IR_LIB", "2")]),
 ];
 
 const MAX_BAD: f64 = 0.002;
@@ -62,11 +63,27 @@ pub fn fixture(root: &Path) -> std::io::Result<()> {
         creator: "cabguy".into(),
         license: "cc-by".into(),
         url: "https://www.tone3000.com/tones/jcm800-1".into(),
+        gear: String::new(),
     };
     for n in ["SM57", "MD421", "Room"] {
         crate::t3k::store(&irs, &format!("JCM800 4x12 V30 - {n}"), &wav, &c).map_err(std::io::Error::other)?;
     }
     crate::irlib::toggle_fav(root, &irs.join("Mesa 4x12 - SM57 Cap.wav")).map_err(std::io::Error::other)?;
+    // NAM amps: a TONE3000 capture in two sizes (cab included) and a loose file
+    let nam = crate::irlib::nam_dir(root);
+    let rig = crate::t3k::Credit {
+        tone_id: 2,
+        title: "Plexi 1968 Full Rig".into(),
+        creator: "ampguy".into(),
+        license: "t3k".into(),
+        url: "https://www.tone3000.com/tones/plexi-2".into(),
+        gear: "amp-cab".into(),
+    };
+    for (n, ch) in [("Plexi 1968 Full Rig - Crunch (standard)", 16), ("Plexi 1968 Full Rig - Crunch (feather)", 8)] {
+        let m = haze_dsp::nam::synth_wavenet(ch, 1);
+        crate::t3k::store_kind(&nam, n, m.as_bytes(), &rig, crate::t3k::Kind::Nam).map_err(std::io::Error::other)?;
+    }
+    std::fs::write(nam.join("my 5150 capture.nam"), haze_dsp::nam::synth_wavenet(4, 2))?;
     Ok(())
 }
 
