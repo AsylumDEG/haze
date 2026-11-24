@@ -6,7 +6,7 @@ import { ListView } from "std-widgets.slint";
 import { Menu, MenuItem } from "parts.slint";
 
 /// Modal scrim + centred card; a click on the scrim cancels.
-component Modal inherits Rectangle {
+export component Modal inherits Rectangle {
     in property <length> card-w;
     in property <length> card-h;
     callback dismissed();

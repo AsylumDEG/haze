@@ -27,6 +27,7 @@ import { PcFxPage, PcCard, PcCtl } from "page-pcfx.slint";
 import { Picker } from "picker.slint";
 import { SlotPicker, ConfirmWrite, ImportDialog, AddToSetlist, TagsDialog, KeysDialog, T3kSplash } from "dialogs.slint";
 import { LiveView } from "live.slint";
+import { IrLibrary, IrRow } from "ir-library.slint";
 import { EmptyState } from "art.slint";
 
 export { T, Pedal, PedalKnob, ToneRow, NavItem, Essential, ParamRow, TemplateRow, BlockChip, Slot, Opt, ChainOpt, TunerString, NeckDot, PcCard, PcCtl, MixCh, DrumRow }
@@ -284,6 +285,19 @@ export component MainWindow inherits Window {
     callback t3k-pick();
     callback t3k-continue();
     in-out property <bool> show-t3k;
+    // IR library window (Ctrl+I; the Practice page has a button for it)
+    callback ir-library();
+    in-out property <bool> show-ir-lib;
+    in property <[IrRow]> ir-lib-rows;
+    in property <string> ir-lib-summary;
+    in property <string> ir-lib-empty;
+    in property <bool> ir-lib-amps;
+    in-out property <int> ir-lib-tab;
+    callback ir-lib-tab-picked(int);
+    callback ir-lib-play(int, int);
+    callback ir-lib-fav(int, int);
+    callback ir-lib-trash(int);
+    callback ir-lib-open(int);
     callback load-di(string);
     callback dsp-voicing-picked(int);
     callback tag-picked(string);
@@ -1481,6 +1495,10 @@ export component MainWindow inherits Window {
                 show-keys = true;
                 return accept;
             }
+            if e.modifiers.control && (e.text == "i" || e.text == "I") {
+                ir-library();
+                return accept;
+            }
             if e.modifiers.control && (e.text == "l" || e.text == "L") {
                 live-open = true;
                 return accept;
@@ -1581,6 +1599,24 @@ export component MainWindow inherits Window {
             tone-add-to(add-tone, id);
             add-tone = -1;
         }
+    }
+
+    if show-ir-lib: IrLibrary {
+        rows: ir-lib-rows;
+        summary: ir-lib-summary;
+        empty-text: ir-lib-empty;
+        amps: ir-lib-amps;
+        tab: ir-lib-tab;
+        dismissed => {
+            show-ir-lib = false;
+            keys.focus();
+        }
+        tab-picked(i) => { ir-lib-tab-picked(i); }
+        play(p, i) => { ir-lib-play(p, i); }
+        fav(p, i) => { ir-lib-fav(p, i); }
+        trash(p) => { ir-lib-trash(p); }
+        open-url(p) => { ir-lib-open(p); }
+        t3k => { t3k-pick(); }
     }
 
     if show-t3k: T3kSplash {

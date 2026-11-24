@@ -1,0 +1,261 @@
+import { T } from "theme.slint";
+import { Btn, Icon, Icons } from "widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { Modal } from "dialogs.slint";
+
+/// One line of the IR library list: a pack header or one file of it. Built in Rust from the
+/// directory when the window opens (and after a change), never per frame.
+export struct IrRow {
+    header: bool,
+    title: string,
+    // header: "by <creator> · <license>" or "<n> files"; item: unused
+    sub: string,
+    // header of a TONE3000 tone: shows the TONE3000 mark and credit (the terms ask for it in lists)
+    t3k: bool,
+    has-url: bool,
+    can-trash: bool,
+    fav: bool,
+    current: bool,
+    pack: int,
+    item: int,
+}
+
+/// Small rounded tag, e.g. the TONE3000 mark on a pack header.
+component Chip inherits Rectangle {
+    in property <string> text;
+    height: 18px;
+    width: ct.preferred-width + 12px;
+    border-radius: 4px;
+    background: #ffffff0c;
+    border-width: 1px;
+    border-color: #ffffff1c;
+    ct := Text {
+        text: root.text;
+        font-family: T.display;
+        font-weight: 700;
+        font-size: 10px;
+        letter-spacing: 0.6px;
+        color: T.silk-2;
+    }
+}
+
+/// Text link (underlined on hover).
+component Link inherits Text {
+    callback clicked;
+    color: lta.has-hover ? T.accent-hi : T.accent;
+    font-size: 12px;
+    vertical-alignment: center;
+    lta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IrLibrary inherits Modal {
+    in property <[IrRow]> rows;
+    in property <string> summary;
+    in property <string> empty-text;
+    // 0 cabinet IRs, 1 amp captures (NAM); the Amps tab shows when `amps` is true
+    in property <bool> amps: false;
+    in-out property <int> tab: 0;
+    callback tab-picked(int);
+    callback play(int, int);
+    callback fav(int, int);
+    callback trash(int);
+    callback open-url(int);
+    callback t3k();
+    // two-click trash: the first click arms the pack's key, the second moves it
+    property <int> armed: -1;
+    card-w: min(780px, root.width - 64px);
+    card-h: min(660px, root.height - 64px);
+
+    VerticalLayout {
+        padding: 22px;
+        padding-bottom: 14px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text {
+                    text: root.tab == 0 ? "IR library" : "Amp captures";
+                    font-family: T.display;
+                    font-size: 22px;
+                    font-weight: 700;
+                    color: T.silk;
+                }
+                Text {
+                    text: root.summary;
+                    color: T.text-3;
+                    font-size: 12px;
+                }
+            }
+            if root.amps: HorizontalLayout {
+                spacing: 4px;
+                alignment: center;
+                for t[i] in ["Cabs", "Amps"]: Btn {
+                    compact: true;
+                    primary: root.tab == i;
+                    text: t;
+                    clicked => {
+                        root.armed = -1;
+                        root.tab-picked(i);
+                    }
+                }
+            }
+            Btn {
+                y: 4px;
+                text: "TONE3000…";
+                clicked => { root.t3k(); }
+            }
+            Btn {
+                y: 4px;
+                text: "Close";
+                clicked => { root.dismissed(); }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            background: T.well;
+            border-width: 1px;
+            border-color: T.line;
+            clip: true;
+            if root.rows.length == 0: Text {
+                x: 24px;
+                width: parent.width - 48px;
+                text: root.empty-text;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                color: T.text-2;
+            }
+            ListView {
+                for r in root.rows: Rectangle {
+                    height: r.header ? 54px : 32px;
+                    background: r.current ? #ffffff0e : !r.header && ita.has-hover ? #ffffff07 : transparent;
+                    if r.header: Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: T.line;
+                    }
+                    // ---- pack header
+                    if r.header: HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 10px;
+                        padding-top: 12px;
+                        padding-bottom: 8px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: r.title;
+                                    font-family: T.display;
+                                    font-weight: 700;
+                                    font-size: 14.5px;
+                                    color: T.silk;
+                                    overflow: elide;
+                                    horizontal-stretch: 0;
+                                }
+                                if r.t3k: VerticalLayout {
+                                    alignment: center;
+                                    Chip { text: "TONE3000"; }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Text {
+                                text: r.sub;
+                                color: T.text-2;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+                        if r.has-url: Link {
+                            text: "Open on TONE3000 ↗";
+                            clicked => { root.open-url(r.pack); }
+                        }
+                        if r.can-trash: VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                compact: true;
+                                danger: true;
+                                text: root.armed == r.pack ? "Move to trash?" : "Trash";
+                                clicked => {
+                                    if root.armed == r.pack {
+                                        root.armed = -1;
+                                        root.trash(r.pack);
+                                    } else {
+                                        root.armed = r.pack;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // ---- one file
+                    ita := TouchArea {
+                        enabled: !r.header;
+                        mouse-cursor: r.header ? default : pointer;
+                        clicked => {
+                            root.armed = -1;
+                            root.play(r.pack, r.item);
+                        }
+                    }
+                    if !r.header: Rectangle {
+                        x: 14px;
+                        width: 22px;
+                        Icon {
+                            d: Icons.star;
+                            size: 15px;
+                            filled: r.fav;
+                            tint: r.fav ? T.accent : sta.has-hover ? T.text-2 : T.text-off;
+                        }
+                        sta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.fav(r.pack, r.item); }
+                        }
+                    }
+                    if !r.header: Text {
+                        x: 44px;
+                        width: parent.width - 120px;
+                        text: r.title;
+                        color: r.current ? T.accent : T.text;
+                        font-size: 13px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    if r.current: Text {
+                        x: parent.width - self.width - 16px;
+                        text: "PLAYING";
+                        font-family: T.display;
+                        font-weight: 700;
+                        font-size: 10px;
+                        letter-spacing: 0.8px;
+                        color: T.accent;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Click to play in the PC engine · ★ favourites stay on top · Trash keeps files in the library's trash folder";
+                color: T.text-3;
+                font-size: 11px;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Text {
+                text: "Powered by TONE3000";
+                color: T.text-2;
+                font-family: T.display;
+                font-weight: 600;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

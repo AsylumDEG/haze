@@ -58,7 +58,7 @@ impl Credit {
     }
 }
 
-fn license_label(l: &str) -> String {
+pub fn license_label(l: &str) -> String {
     match l {
         "t3k" => "T3K license".into(),
         "cco" => "CC0".into(),
@@ -148,7 +148,7 @@ pub fn authorize_url(client_id: &str, challenge: &str, state: &str) -> String {
     format!("{API}/oauth/authorize?{}", q.join("&"))
 }
 
-fn open_browser(url: &str) -> bool {
+pub fn open_browser(url: &str) -> bool {
     #[cfg(windows)]
     let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
     #[cfg(not(windows))]
@@ -258,7 +258,7 @@ fn get_json(a: &ureq::Agent, url: &str, token: &str) -> Result<Value, String> {
 }
 
 /// File-system-safe name, without the extension.
-fn safe(s: &str) -> String {
+pub fn safe(s: &str) -> String {
     let t: String = s
         .chars()
         .map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c })

@@ -31,6 +31,7 @@ const VIEWS: &[(&str, &[&str], &[(&str, &str)])] = &[
     ("pcfx", &[], &[("HAZE_PC_MODE", "1"), ("HAZE_PAGE", "5")]),
     ("practice", &[], &[("HAZE_PC_MODE", "1"), ("HAZE_PAGE", "6"), ("HAZE_FAKE_PRACTICE", "1")]),
     ("practice-amp", &[], &[("HAZE_PAGE", "6")]),
+    ("ir-library", &[], &[("HAZE_IR_LIB", "1")]),
 ];
 
 const MAX_BAD: f64 = 0.002;
@@ -46,6 +47,26 @@ pub fn fixture(root: &Path) -> std::io::Result<()> {
         ids.push(lib.add_patch(t.build(&panel), "fixture", t.blurb)?.0);
     }
     lib.add_setlist("Friday gig", SetlistKind::Setlist, ids[..4].to_vec())?;
+    // IR library: a folder pack, a loose file and a TONE3000 tone with its credit, one starred
+    let irs = crate::irlib::dir(root);
+    let mut ir = vec![0f32; 2400 * 2];
+    ir[0] = 0.9;
+    for n in ["Mesa 4x12 - SM57 Cap", "Mesa 4x12 - R121 Edge", "Mesa 4x12 - Blend", "my room mic"] {
+        std::fs::create_dir_all(&irs)?;
+        haze_dsp::write_wav(&irs.join(format!("{n}.wav")), 48000, &ir).map_err(std::io::Error::other)?;
+    }
+    let wav = std::fs::read(irs.join("my room mic.wav"))?;
+    let c = crate::t3k::Credit {
+        tone_id: 1,
+        title: "JCM800 4x12 V30".into(),
+        creator: "cabguy".into(),
+        license: "cc-by".into(),
+        url: "https://www.tone3000.com/tones/jcm800-1".into(),
+    };
+    for n in ["SM57", "MD421", "Room"] {
+        crate::t3k::store(&irs, &format!("JCM800 4x12 V30 - {n}"), &wav, &c).map_err(std::io::Error::other)?;
+    }
+    crate::irlib::toggle_fav(root, &irs.join("Mesa 4x12 - SM57 Cap.wav")).map_err(std::io::Error::other)?;
     Ok(())
 }
 
