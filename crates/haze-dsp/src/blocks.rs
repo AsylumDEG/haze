@@ -1,6 +1,6 @@
 //! The effect blocks. Each owns its state, preallocated in `new(fs)`; `process` never allocates.
 
-use crate::filters::{db, flush, Biquad, DelayLine, Oversampler4};
+use crate::filters::{db, flush, lncosh, Adaa, Biquad, DelayLine, Oversampler4};
 use crate::tonestack::{StackParts, ToneStack, BASSMAN, FENDER_BF, MARSHALL, MODERN};
 use std::f32::consts::{PI, TAU};
 
@@ -283,8 +283,12 @@ pub struct Drive {
     post: Biquad,
     post2: Biquad,
     dc: Biquad,
+    /// anti-aliasing state of the shaper (two for the Muff's cascaded stages)
+    adaa: [Adaa; 2],
     model: i32,
     tone: f32,
+    /// samples since the filters were last checked against the knobs
+    cfg_n: u32,
 }
 
 impl Drive {
@@ -297,8 +301,10 @@ impl Drive {
             post: Biquad::new(),
             post2: Biquad::new(),
             dc: Biquad::new(),
+            adaa: [Adaa::default(); 2],
             model: -1,
             tone: -1.0,
+            cfg_n: 0,
         };
         d.dc.highpass(20.0, 0.707, fs);
         d
@@ -381,7 +387,11 @@ impl Drive {
 
     #[inline]
     pub fn tick(&mut self, x: f32, model: i32, amt: f32, tone: f32, level: f32) -> f32 {
-        self.configure(model, tone);
+        // a moving (smoothed) tone knob redesigns every 16 samples, a model change at once
+        self.cfg_n = self.cfg_n.wrapping_add(1);
+        if model != self.model || self.cfg_n % 16 == 0 {
+            self.configure(model, tone);
+        }
         let g = match model {
             0 => db(6.0 + amt * 34.0),
             1 => db(amt * 30.0),
@@ -392,20 +402,44 @@ impl Drive {
             _ => db(20.0 + amt * 42.0),
         };
         let pre = self.pre2.tick(self.pre.tick(x)) * g;
+        let [a0, a1] = &mut self.adaa;
+        // each curve as (f, F): the shaper and its antiderivative, for `Adaa`
         let y = self.os.process(pre, |u| match model {
             // soft symmetric diode pair
-            0 => u.tanh(),
+            0 => a0.process(u, f64::tanh, lncosh),
             // germanium-ish soft clip
-            1 => u / (1.0 + u.abs()),
+            1 => a0.process(u, |u| u / (1.0 + u.abs()), |u| u.abs() - u.abs().ln_1p()),
             // asymmetric soft clip
-            2 => if u > 0.0 { u.tanh() } else { (u * 0.8).tanh() * 1.1 },
+            2 => a0.process(
+                u,
+                |u| if u > 0.0 { u.tanh() } else { (u * 0.8).tanh() * 1.1 },
+                |u| if u > 0.0 { lncosh(u) } else { lncosh(u * 0.8) * (1.1 / 0.8) },
+            ),
             // op-amp into hard silicon clip
-            3 => u.clamp(-0.7, 0.7) * 1.3,
+            3 => a0.process(
+                u,
+                |u| u.clamp(-0.7, 0.7) * 1.3,
+                |u| 1.3 * if u.abs() <= 0.7 { 0.5 * u * u } else { 0.7 * u.abs() - 0.245 },
+            ),
             // two cascaded fuzz stages
-            4 => ((u * 2.0).tanh() * 3.0).tanh(),
+            4 => {
+                let v = a0.process(u, |u| (u * 2.0).tanh() * 3.0, |u| lncosh(u * 2.0) * 1.5);
+                a1.process(v, f64::tanh, lncosh)
+            }
             // op-amp boost: clean until the rails, ±3
-            6..=8 => (u * 0.33).tanh() * 3.0,
-            _ => (u * 1.5).clamp(-1.0, 1.0).tanh() * 1.2,
+            6..=8 => a0.process(u, |u| (u * 0.33).tanh() * 3.0, |u| lncosh(u * 0.33) * (3.0 / 0.33)),
+            _ => a0.process(
+                u,
+                |u| (u * 1.5).clamp(-1.0, 1.0).tanh() * 1.2,
+                |u| {
+                    let a = u.abs() * 1.5;
+                    if a <= 1.0 {
+                        lncosh(a) * (1.2 / 1.5)
+                    } else {
+                        lncosh(1.0) * (1.2 / 1.5) + 1.2 * 1f64.tanh() * (a - 1.0) / 1.5
+                    }
+                },
+            ),
         });
         let y = self.post2.tick(self.post.tick(y));
         let y = if model == 1 { y * 0.7 + x * (1.0 - amt) * 1.2 } else { y };
@@ -429,6 +463,8 @@ pub struct Amp {
     fs: f32,
     os1: Oversampler4,
     os2: Oversampler4,
+    /// the power stage clips hard at high master: oversampled like the preamp
+    os3: Oversampler4,
     hp_in: Biquad,
     voice: Biquad,
     inter: Biquad,
@@ -442,9 +478,12 @@ pub struct Amp {
     presence: Biquad,
     resonance: Biquad,
     dc: Biquad,
+    /// anti-aliasing state of the two preamp stages and the power stage
+    adaa: [Adaa; 3],
     sag_env: f32,
     sag_k: f32,
     key: [f32; 7],
+    cfg_n: u32,
     /// clean leveller: peak envelope of the input, smoothed gain, counter for the gain update
     lev_env: f32,
     lev_gain: f32,
@@ -467,6 +506,7 @@ impl Amp {
             fs,
             os1: Oversampler4::new(fs),
             os2: Oversampler4::new(fs),
+            os3: Oversampler4::new(fs),
             hp_in: Biquad::new(),
             voice: Biquad::new(),
             inter: Biquad::new(),
@@ -479,9 +519,11 @@ impl Amp {
             presence: Biquad::new(),
             resonance: Biquad::new(),
             dc: Biquad::new(),
+            adaa: [Adaa::default(); 3],
             sag_env: 0.0,
             sag_k: 1.0 - (-1.0 / (0.08 * fs)).exp(),
             key: [-1.0; 7],
+            cfg_n: 0,
             lev_env: 0.0,
             lev_gain: 1.0,
             lev_want: 1.0,
@@ -540,7 +582,12 @@ impl Amp {
     #[allow(clippy::too_many_arguments)]
     #[inline]
     pub fn tick(&mut self, x: f32, v: i32, gain: f32, bass: f32, mid: f32, treble: f32, pres: f32, res: f32, master: f32, sag: f32) -> f32 {
-        self.configure(v, bass, mid, treble, pres, res);
+        // tone knobs arrive smoothed per sample: redesign every 16 samples while they move (the
+        // tone stack fit costs a few µs), a voicing change at once
+        self.cfg_n = self.cfg_n.wrapping_add(1);
+        if v as f32 != self.key[0] || self.cfg_n % 16 == 0 {
+            self.configure(v, bass, mid, treble, pres, res);
+        }
         let (g_lo, g_hi, two_stage, bias) = match v {
             0 => (0.0, 12.0, false, 0.0),
             1 => (0.0, 22.0, false, 0.05),
@@ -554,10 +601,13 @@ impl Amp {
         let x = self.level(x, LEV_RATIO[v.clamp(0, 6) as usize]);
         let u = self.voice.tick(self.hp_in.tick(x)) * g;
         // triode: asymmetric soft clip with grid bias
-        let mut y = self.os1.process(u, |s| (s + bias).tanh() - bias.tanh());
+        let (b1, b2): (f64, f64) = (bias, bias * 0.5);
+        let (t1, t2) = (b1.tanh(), b2.tanh());
+        let [a1, a2, a3] = &mut self.adaa;
+        let mut y = self.os1.process(u, |s| a1.process(s, |s| (s + b1).tanh() - t1, |s| lncosh(s + b1) - t1 * s));
         if two_stage {
             let s2 = self.inter.tick(y) * db(6.0 + gain * 14.0);
-            y = self.os2.process(s2, |s| (s * 1.2 + bias * 0.5).tanh() - (bias * 0.5).tanh());
+            y = self.os2.process(s2, |s| a2.process(s, |s| (s * 1.2 + b2).tanh() - t2, |s| lncosh(s * 1.2 + b2) / 1.2 - t2 * s));
         }
         // tone stack
         y = if v == 0 { self.treble.tick(self.mid.tick(self.bass.tick(y))) } else { self.stack.tick(y) };
@@ -565,7 +615,7 @@ impl Amp {
         self.sag_env += (y.abs() - self.sag_env) * self.sag_k;
         let sag_gain = 1.0 / (1.0 + sag * self.sag_env * 3.0);
         let p = y * db(-6.0 + master * 22.0) * sag_gain;
-        let p = (p * 0.9).tanh();
+        let p = self.os3.process(p * 0.9, |s| a3.process(s, f64::tanh, lncosh));
         let p = self.resonance.tick(self.presence.tick(p));
         // clean voicings stay linear (and levelled) and come out quieter than saturated ones
         // at the same knob settings; even them out on the DI riff at typical starter knobs,
@@ -648,6 +698,14 @@ impl Modulation {
             ph_fb_r: 0.0,
             ap_tick: 0,
         }
+    }
+
+    /// Keep the delay line filled while the block is off: switched on, the chorus / flanger
+    /// then reads the last few ms of playing, not a stale buffer that jumps in after the fade.
+    #[inline]
+    pub fn feed(&mut self, x: f32) {
+        self.dl.push(x);
+        self.fb = 0.0;
     }
 
     #[inline]

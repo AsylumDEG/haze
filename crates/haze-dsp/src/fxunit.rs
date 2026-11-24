@@ -128,6 +128,8 @@ pub struct FxUnit {
     /// wah make-up gain: target set with the filter, glided per sample
     wah_g: f32,
     wah_want: f32,
+    /// pedal position as applied: an expression pedal arrives once per buffer, in steps
+    wah_pos: f32,
 }
 
 impl FxUnit {
@@ -156,11 +158,17 @@ impl FxUnit {
             slice: 0.0,
             wah_g: 1.0,
             wah_want: 1.0,
+            wah_pos: f32::NAN,
         }
     }
 
     pub fn reset(&mut self) {
         self.dl.clear();
+        self.reset_state();
+    }
+
+    /// Everything but the delay line, which always holds the recent input (see `feed`).
+    fn reset_state(&mut self) {
         self.fb = 0.0;
         self.env = 0.0;
         self.gain = 0.0;
@@ -171,12 +179,18 @@ impl FxUnit {
         self.wah_want = 1.0;
     }
 
+    /// Keep the delay line filled while the unit is off (see `Modulation::feed`).
+    #[inline]
+    pub fn feed(&mut self, x: f32) {
+        self.dl.push(x);
+    }
+
     /// One sample. `v` = the slot's values, `midi` = the played note (−1 none).
     #[inline]
     pub fn tick(&mut self, x: f32, kind: i32, v: &[f32; 10], midi: f32) -> f32 {
         if kind != self.kind {
             self.kind = kind;
-            self.reset();
+            self.reset_state();
         }
         let fs = self.fs;
         // input envelope: wah, slow gear, humanizer
@@ -184,6 +198,11 @@ impl FxUnit {
         self.env += (ax - self.env) * if ax > self.env { self.env_a } else { self.env_r };
         let n = self.tick_n;
         self.tick_n = n.wrapping_add(1);
+        // pitch and vibrato write their own delay line; every other kind keeps it current, so a
+        // switch to them reads recent playing
+        if kind != 2 && kind != 4 {
+            self.dl.push(x);
+        }
         match kind {
             1 => {
                 let pos = match v[0] as i32 {
@@ -197,7 +216,15 @@ impl FxUnit {
                         self.phase = (self.phase + v[3].max(0.05) / fs).fract();
                         (v[1] + v[4] * 0.5 * (self.phase * TAU).sin()).clamp(0.0, 1.0)
                     }
-                    _ => v[8] + (v[9] - v[8]) * v[1],
+                    _ => {
+                        let want = v[8] + (v[9] - v[8]) * v[1];
+                        if self.wah_pos.is_nan() {
+                            self.wah_pos = want;
+                        }
+                        // ~10 ms glide
+                        self.wah_pos += (want - self.wah_pos) * 0.002;
+                        self.wah_pos
+                    }
                 };
                 if n % 8 == 0 {
                     // 350 Hz .. 2.2 kHz, the Cry Baby's sweep
