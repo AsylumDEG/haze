@@ -1621,6 +1621,7 @@ dependencies = [
  "libc",
  "realfft",
  "rtrb",
+ "serde_json",
 ]
 
 [[package]]

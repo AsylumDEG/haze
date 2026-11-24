@@ -117,11 +117,13 @@ How the numbers above were taken (Ryzen 7 5700X, 48 kHz, release build):
 | Memory (PSS), whole app, PC engine running | 56 MB | `smaps_rollup` |
 | CPU, PC engine running, nothing played | 3.85 % of one core | `/proc/<pid>/stat`, 30 s |
 | Full chain, every effect on | 4.8 % of one core | `realtime_factor` test |
+| NAM capture as the amp, standard WaveNet | 7.0 % of one core (feather 4.3 %, modelled amp 0.8 %) | `haze nam-bench`, whole chain, 48 kHz / 64 frames, Ryzen 7 5700X |
+| Callback load with a standard WaveNet capture | 15.2 % peak (no capture 3.4 %), 0 xruns | `haze dsp-probe --nam standard`, ALSA 48 kHz / 128 |
 | Buffer latency, 128 frames at 48 kHz | 5.3 ms | in + out buffer, shown in the top bar |
 | Allocations in the audio callback | 0 | `process_never_allocates` test |
 | Bare drum kit vs. a DI guitar before the mix fix | 18–24 dB quieter | `mixer_balance_drums_against_guitar` test |
-| Tests | 107 | `cargo test --release` |
-| Golden screenshots, compared pixel by pixel | 14 views | `haze snapshot-check` |
+| Tests | 122 | `cargo test --release` |
+| Golden screenshots, compared pixel by pixel | 18 views | `haze snapshot-check` |
 
 </details>
 
@@ -176,6 +178,8 @@ haze probe "80s Lead"                   # hardware check: connect, audition, rea
 haze import-ir ~/Downloads/some-ir-pack # cabinet IRs (.wav, or a folder such as an unzipped Tone3000 pack)
 haze list-ir                            # the IR library; browse it with ‹ › on the Practice page
 haze tone3000                           # pick an IR pack on TONE3000 in the browser, download it
+haze tone3000 --amp                     # the same for a NAM amp capture
+haze nam-bench [file.nam …]             # CPU of the chain with NAM captures (48 kHz, 64 frames)
 haze sysex-dump                         # read-only report of the amp on USB, for unsupported models
 ```
 
@@ -191,9 +195,34 @@ the `.wav`), and the creator shows wherever the IR's name does. The sign-in toke
 pick and never stored; Haze contacts TONE3000 only when you press the button. IR packs downloaded from
 the website by hand work too: unzip them and paste the folder. Powered by TONE3000.
 
-Building it yourself: the button needs a publishable key from tone3000.com/settings, with
-`http://127.0.0.1:47823/tone3000` added as a redirect URI. Pass it at build time
-(`HAZE_T3K_CLIENT_ID=… cargo build --release`) or at run time (same variable).
+**IR library window.** Ctrl+I (or the library button on the Practice page) lists the IRs grouped
+by pack: a TONE3000 tone with its creator, license and a link back to it, a folder you imported, or
+single files. Click plays, the star keeps favourites on top (`favourites-ir.txt` in the library),
+Trash moves a pack to the library's `trash/` folder (never deleted). The **Amps** tab does the same
+for NAM captures.
+
+**NAM amp captures.** The PC engine plays [Neural Amp Modeler](https://www.neuralampmodeler.com)
+captures (`.nam`) in place of its modelled amp, with its own inference code in Rust: WaveNet
+(the classic "A1" sizes standard / lite / feather / nano) and LSTM. GAIN drives the capture ±12 dB,
+VOLUME sets its level, and a capture is levelled on load to the modelled amp so switching is not a
+jump in volume. Captures with the cabinet in them (TONE3000 gear *amp + cab*) skip the cab stage.
+Get them from TONE3000 in the window's Amps tab (`format=nam`, amps and amp + cab only), or copy
+`.nam` files into `nam/` in the library. TONE3000's newer "A2" architecture has no published spec,
+so Haze asks TONE3000 for A1 models only; a tone without them says so. Measured on a Ryzen 7 5700X
+(`haze nam-bench`, whole chain at 48 kHz in 64-frame callbacks, best of three):
+
+| AMP stage | Multiply-adds per sample | Per callback (1.333 ms) | One core |
+|---|---|---|---|
+| Modelled amp | – | 11.0 µs | 0.8 % |
+| WaveNet standard | 13 320 | 93.5 µs | 7.0 % |
+| WaveNet lite | 6 228 | 84.1 µs | 6.3 % |
+| WaveNet feather | 2 808 | 57.9 µs | 4.3 % |
+| WaveNet nano | 732 | 46.6 µs | 3.5 % |
+
+The button needs a publishable key (client ID) from tone3000.com/settings, with
+`http://127.0.0.1:47823/tone3000` added as a redirect URI. The first press asks for it and keeps it
+in `tone3000.conf` in the library (the **TONE3000 key** link in the IR library window changes it); a
+secret key (`t3k_cs_…`) is refused. `HAZE_T3K_CLIENT_ID` at build time or run time takes precedence.
 
 **KATANA Mk1 and Gen 3.** Not supported yet: their parameter maps differ from the MkII's in ways
 nobody has captured, and the developer has neither. If you own one, `haze sysex-dump` writes a read-only report (it sends no writes to the amp);

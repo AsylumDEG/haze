@@ -411,6 +411,13 @@ pub struct App {
     /// a user cabinet .wav sits in IR slot 3 and overrides the voicing's cab
     user_ir: bool,
     taps: Vec<std::time::Instant>,
+    // ---- IR library window: packs as listed when it opened (rows point into this)
+    ir_packs: Vec<crate::irlib::Pack>,
+    ir_rows: Rc<VecModel<crate::IrRow>>,
+    /// a NAM capture sits in the engine's AMP stage and plays (`P::NamOn`)
+    nam_on: bool,
+    /// what the TONE3000 button fetches this time
+    t3k_kind: crate::t3k::Kind,
 }
 
 fn s(x: impl AsRef<str>) -> SharedString {
@@ -569,6 +576,10 @@ impl App {
             loop_frames: 0,
             user_ir: false,
             taps: Vec::new(),
+            ir_packs: Vec::new(),
+            ir_rows: Rc::new(VecModel::default()),
+            nam_on: false,
+            t3k_kind: crate::t3k::Kind::Ir,
         };
         let app = Rc::new(RefCell::new(app));
         APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -1426,6 +1437,7 @@ impl App {
                 // a fresh chain: looper memory and the user IR went with the old one
                 self.loop_frames = 0;
                 self.user_ir = false;
+                self.nam_on = false;
                 self.sync_dsp();
                 ui.set_ir_name(s("built-in (per amp)"));
                 ui.set_di_name(s("built-in riff"));
@@ -1436,6 +1448,11 @@ impl App {
                 let last = crate::irlib::dir(self.lib.root()).join(&self.pr.ir);
                 if !self.pr.ir.is_empty() && last.is_file() {
                     self.load_wav(&last.to_string_lossy(), true);
+                }
+                // and the NAM capture that was playing (built on a worker thread)
+                let amp = crate::irlib::nam_dir(self.lib.root()).join(&self.pr.nam);
+                if !self.pr.nam.is_empty() && amp.is_file() {
+                    self.load_nam(&amp);
                 }
                 self.meter_timer.start(TimerMode::Repeated, Duration::from_millis(33), || with_app(|a| a.meter_frame()));
             }
@@ -1698,14 +1715,41 @@ impl App {
         if self.engine.is_none() {
             return self.toast("Switch to the PC engine first", true);
         }
-        if crate::t3k::client_id().is_none() {
-            return self.toast("TONE3000 is not set up in this build (HAZE_T3K_CLIENT_ID, see README)", true);
+        // from the window's Amps tab: an amp capture; anywhere else: a cabinet IR pack
+        let ui = self.ui();
+        self.t3k_kind = if ui.get_show_ir_lib() && ui.get_ir_lib_tab() == 1 { crate::t3k::Kind::Nam } else { crate::t3k::Kind::Ir };
+        // no key yet: ask for it, the pick goes on once it is saved
+        if crate::t3k::client_id(self.lib.root()).is_none() {
+            return self.t3k_key_request();
         }
         if !self.pr.t3k_seen {
-            self.ui().set_show_t3k(true);
+            ui.set_show_t3k(true);
             return;
         }
         self.t3k_continue();
+    }
+
+    /// The key dialog, filled with the stored key (if any).
+    fn t3k_key_request(&mut self) {
+        let ui = self.ui();
+        ui.set_t3k_key(s(crate::t3k::client_id(self.lib.root()).unwrap_or_default()));
+        ui.set_t3k_key_error(SharedString::new());
+        ui.set_show_t3k_key(true);
+    }
+
+    /// Key typed into the dialog: stored in the library, then the pick that asked for it goes on.
+    fn t3k_key_saved(&mut self, key: &str) {
+        let ui = self.ui();
+        match crate::t3k::save_key(self.lib.root(), key) {
+            Ok(_) => {
+                ui.set_show_t3k_key(false);
+                self.toast("TONE3000 key saved", false);
+                if self.engine.is_some() {
+                    self.t3k_pick();
+                }
+            }
+            Err(e) => ui.set_t3k_key_error(s(e)),
+        }
     }
 
     /// Runs the whole pick on its own thread (browser, loopback wait, downloads); the UI hears
@@ -1715,18 +1759,31 @@ impl App {
             self.pr.t3k_seen = true;
             self.save_practice_soon();
         }
-        let Some(id) = crate::t3k::client_id() else { return };
-        let irs = crate::irlib::dir(self.lib.root());
+        let Some(id) = crate::t3k::client_id(self.lib.root()) else { return };
+        let kind = self.t3k_kind;
+        let dir = match kind {
+            crate::t3k::Kind::Ir => crate::irlib::dir(self.lib.root()),
+            crate::t3k::Kind::Nam => crate::irlib::nam_dir(self.lib.root()),
+        };
         let _ = std::thread::Builder::new().name("haze-tone3000".into()).spawn(move || {
             let say = |m: String| {
                 let _ = slint::invoke_from_event_loop(move || with_app(|a| a.toast(m, false)));
             };
-            let r = crate::t3k::pick_ir(&irs, &id, &say);
+            let r = crate::t3k::pick(&dir, &id, kind, &say);
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|a| match r {
+                    Ok(p) if kind == crate::t3k::Kind::Nam => {
+                        a.load_nam(&p.files[0]);
+                        if a.ui().get_show_ir_lib() {
+                            a.ir_lib_refresh();
+                        }
+                    }
                     Ok(p) => {
                         let n = p.files.len();
                         a.load_wav(&p.files[0].to_string_lossy(), true);
+                        if a.ui().get_show_ir_lib() {
+                            a.ir_lib_refresh();
+                        }
                         if n > 1 {
                             a.toast(format!("{} · {n} IRs, ‹ › to browse", p.credit.line()), false);
                         }
@@ -1735,6 +1792,232 @@ impl App {
                 })
             });
         });
+    }
+
+    // ------------------------------------------------------------------ IR library window
+
+    /// (folder, file extension, trash sub-folder) of the window's tab
+    fn ir_lib_kind(&self) -> (std::path::PathBuf, &'static str, &'static str) {
+        if self.ui().get_ir_lib_tab() == 1 {
+            (crate::irlib::nam_dir(self.lib.root()), "nam", "nam")
+        } else {
+            (crate::irlib::dir(self.lib.root()), "wav", "irs")
+        }
+    }
+
+    fn ir_lib_tab(&mut self, t: i32) {
+        self.ui().set_ir_lib_tab(t.clamp(0, 1));
+        self.ir_lib_refresh();
+    }
+
+    /// Ctrl+I / the Practice page's button: list the library once and show the window.
+    fn ir_library(&mut self) {
+        let ui = self.ui();
+        ui.set_ir_lib_rows(ModelRc::from(self.ir_rows.clone()));
+        ui.set_ir_lib_amps(true);
+        self.ir_lib_refresh();
+        ui.set_show_ir_lib(true);
+    }
+
+    /// Re-read the tab's folder (a directory listing plus the small credit notes) into rows.
+    /// Runs when the window opens and after a star, a trash or a download: never per frame.
+    fn ir_lib_refresh(&mut self) {
+        use crate::irlib::{self, Pack};
+        let root = self.lib.root().to_path_buf();
+        let (dir, ext, _) = self.ir_lib_kind();
+        let favs = irlib::favourites(&root);
+        let mut packs = irlib::packs(&dir, ext);
+        let starred: Vec<(std::path::PathBuf, String)> = packs
+            .iter()
+            .flat_map(|p| {
+                p.items.iter().filter(|(f, _)| irlib::is_fav(&favs, &root, f)).map(move |(f, l)| {
+                    (f.clone(), if p.title == irlib::LOOSE { l.clone() } else { format!("{} · {l}", p.title) })
+                })
+            })
+            .collect();
+        let fav_first = !starred.is_empty();
+        if fav_first {
+            packs.insert(0, Pack { title: "★ Favourites".into(), credit: None, items: starred });
+        }
+        let n_files: usize = packs.iter().skip(fav_first as usize).map(|p| p.items.len()).sum();
+        let mut rows = vec![];
+        for (pi, p) in packs.iter().enumerate() {
+            let n = p.items.len();
+            let count = format!("{n} {}", if n == 1 { "file" } else { "files" });
+            let sub = match &p.credit {
+                Some(c) => format!("by {} · {} · {count}", c.creator, crate::t3k::license_label(&c.license)),
+                None if pi == 0 && fav_first => "Starred files from every pack".into(),
+                None => count,
+            };
+            rows.push(crate::IrRow {
+                header: true,
+                title: s(&p.title),
+                sub: s(sub),
+                t3k: p.credit.is_some(),
+                has_url: p.credit.as_ref().is_some_and(|c| !c.url.is_empty()),
+                can_trash: !(pi == 0 && fav_first),
+                fav: false,
+                current: false,
+                pack: pi as i32,
+                item: -1,
+            });
+            for (ii, (f, label)) in p.items.iter().enumerate() {
+                rows.push(crate::IrRow {
+                    header: false,
+                    title: s(label),
+                    sub: SharedString::new(),
+                    t3k: false,
+                    has_url: false,
+                    can_trash: false,
+                    fav: irlib::is_fav(&favs, &root, f),
+                    current: self.ir_lib_playing(f),
+                    pack: pi as i32,
+                    item: ii as i32,
+                });
+            }
+        }
+        let n_packs = packs.len() - fav_first as usize;
+        let ui = self.ui();
+        ui.set_ir_lib_summary(s(format!("{n_packs} packs · {n_files} files")));
+        ui.set_ir_lib_empty(s(if ext == "nam" {
+            "No amp captures yet. Get one from TONE3000 (button above), or copy .nam files (NAM WaveNet A1 or LSTM) into the folder below."
+        } else {
+            "No IRs yet. Get a pack from TONE3000 (button above), or paste a folder of .wav IRs into the IR field of the Practice page."
+        }));
+        ui.set_ir_lib_folder(s(dir.display().to_string()));
+        ui.set_ir_lib_nam_on(self.nam_on);
+        self.ir_rows.set_vec(rows);
+        self.ir_packs = packs;
+    }
+
+    fn ir_lib_playing(&self, f: &std::path::Path) -> bool {
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if f.extension().is_some_and(|e| e == "nam") {
+            self.nam_on && name == self.pr.nam
+        } else {
+            self.user_ir && name == self.pr.ir
+        }
+    }
+
+    fn ir_lib_file(&self, pack: i32, item: i32) -> Option<std::path::PathBuf> {
+        self.ir_packs.get(pack as usize)?.items.get(item as usize).map(|(f, _)| f.clone())
+    }
+
+    fn ir_lib_play(&mut self, pack: i32, item: i32) {
+        if pack < 0 {
+            // "Modelled amp": the capture stays loaded, the AMP stage switches back
+            self.set_nam(false);
+            return self.ir_lib_marks();
+        }
+        let Some(f) = self.ir_lib_file(pack, item) else { return };
+        if f.extension().is_some_and(|e| e == "nam") {
+            // built on a worker thread; the marks follow when it is in
+            return self.load_nam(&f);
+        }
+        self.load_wav(&f.to_string_lossy(), true);
+        self.ir_lib_marks();
+    }
+
+    /// PLAYING marks after a change of what plays: rows updated in place (the list keeps its scroll).
+    fn ir_lib_marks(&mut self) {
+        if !self.ui().get_show_ir_lib() {
+            return;
+        }
+        self.ui().set_ir_lib_nam_on(self.nam_on);
+        // only the PLAYING marks change: rows updated in place, the list keeps its scroll
+        for i in 0..self.ir_rows.row_count() {
+            let Some(mut r) = self.ir_rows.row_data(i) else { continue };
+            let cur = !r.header && self.ir_lib_file(r.pack, r.item).is_some_and(|p| self.ir_lib_playing(&p));
+            if r.current != cur {
+                r.current = cur;
+                self.ir_rows.set_row_data(i, r);
+            }
+        }
+    }
+
+    fn ir_lib_fav(&mut self, pack: i32, item: i32) {
+        let Some(f) = self.ir_lib_file(pack, item) else { return };
+        match crate::irlib::toggle_fav(self.lib.root(), &f) {
+            Ok(_) => self.ir_lib_refresh(),
+            Err(e) => self.toast(format!("Favourites: {e}"), true),
+        }
+    }
+
+    fn ir_lib_trash(&mut self, pack: i32) {
+        let Some(p) = self.ir_packs.get(pack as usize).cloned() else { return };
+        let (_, _, kind) = self.ir_lib_kind();
+        match crate::irlib::trash(self.lib.root(), kind, &p) {
+            Ok(n) => {
+                let to = self.lib.root().join("trash").join(kind);
+                self.toast(format!("“{}”: {n} files moved to {}", p.title, to.display()), false);
+                self.ir_lib_refresh();
+            }
+            Err(e) => self.toast(format!("Trash: {e}"), true),
+        }
+    }
+
+    // ------------------------------------------------------------------ NAM amp captures
+
+    /// Parse, prewarm and level a capture on a worker thread (a standard WaveNet takes a few
+    /// hundred ms), then hand it to the engine; the audio thread only swaps a pointer.
+    fn load_nam(&mut self, path: &std::path::Path) {
+        let Some(e) = self.engine.as_ref() else {
+            return self.toast("Switch to the PC engine first", true);
+        };
+        let fs = e.fs();
+        let path = path.to_path_buf();
+        let credit = crate::t3k::credit(&path);
+        let label = match &credit {
+            Some(c) => format!("{} · {}", crate::irlib::label(&path), c.line()),
+            None => crate::irlib::label(&path),
+        };
+        self.toast(format!("Loading amp capture {label}…"), false);
+        let rig = credit.as_ref().map(|c| c.has_cab());
+        let _ = std::thread::Builder::new().name("haze-nam".into()).spawn(move || {
+            let r = haze_dsp::nam::NamAmp::load_with(&path, fs, rig);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|a| match r {
+                    Ok(amp) => {
+                        let Some(e) = a.engine.as_mut().filter(|e| e.fs() == fs) else { return };
+                        let info = format!("{} · {} MAC/sample{}", amp.model.architecture, amp.model.macs, if amp.full_rig() { " · cab included" } else { "" });
+                        if !e.send(haze_dsp::Cmd::SetNam(Some(Box::new(amp)))) {
+                            return a.toast("Engine busy, try again", true);
+                        }
+                        // remembered only when it lives in the library
+                        let in_lib = path.parent() == Some(crate::irlib::nam_dir(a.lib.root()).as_path());
+                        let keep = if in_lib { path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { String::new() };
+                        if a.pr.nam != keep {
+                            a.pr.nam = keep;
+                            a.save_practice_soon();
+                        }
+                        a.set_nam(true);
+                        a.toast(format!("Amp: {label} ({info})"), false);
+                        a.ir_lib_marks();
+                    }
+                    Err(err) => a.toast(format!("{label}: {err}"), true),
+                })
+            });
+        });
+    }
+
+    /// AMP stage: the loaded capture or the modelled amp.
+    fn set_nam(&mut self, on: bool) {
+        self.nam_on = on;
+        if !on && !self.pr.nam.is_empty() {
+            self.pr.nam.clear();
+            self.save_practice_soon();
+        }
+        self.sync_dsp();
+        if !on {
+            self.toast("Amp: modelled (Katana amp types)", false);
+        }
+    }
+
+    fn ir_lib_open(&mut self, pack: i32) {
+        let Some(url) = self.ir_packs.get(pack as usize).and_then(|p| p.credit.as_ref()).map(|c| c.url.clone()) else { return };
+        if !url.starts_with("https://") || !crate::t3k::open_browser(&url) {
+            self.toast(format!("Open in a browser: {url}"), false);
+        }
     }
 
     /// ‹ / ›: previous / next IR of the library, wrapping; from the built-in cab, the first one.
@@ -1827,6 +2110,7 @@ impl App {
         d.set(P::AmpVoicing, voicing as f32);
         d.set(P::CabIr, if self.user_ir { 3.0 } else { match voicing { 0 => 0.0, 1 | 2 => 1.0, _ => 2.0 } });
         d.set(P::AmpSag, if voicing >= 3 { 0.45 } else { 0.25 });
+        d.set(P::NamOn, if self.nam_on { 1.0 } else { 0.0 });
 
         // pedals: on/off, type, and the knobs found by name in the first section
         let node = |n: Node| self.panel.node(n);
@@ -2991,6 +3275,14 @@ fn bind(ui: &MainWindow) {
     ui.on_ir_step(|d| with_app(|a| a.ir_step(d)));
     ui.on_t3k_pick(|| with_app(|a| a.t3k_pick()));
     ui.on_t3k_continue(|| with_app(|a| a.t3k_continue()));
+    ui.on_t3k_key_request(|| with_app(|a| a.t3k_key_request()));
+    ui.on_t3k_key_saved(|k| with_app(|a| a.t3k_key_saved(&k)));
+    ui.on_ir_library(|| with_app(|a| a.ir_library()));
+    ui.on_ir_lib_play(|p, i| with_app(|a| a.ir_lib_play(p, i)));
+    ui.on_ir_lib_fav(|p, i| with_app(|a| a.ir_lib_fav(p, i)));
+    ui.on_ir_lib_trash(|p| with_app(|a| a.ir_lib_trash(p)));
+    ui.on_ir_lib_open(|p| with_app(|a| a.ir_lib_open(p)));
+    ui.on_ir_lib_tab_picked(|t| with_app(|a| a.ir_lib_tab(t)));
     ui.on_load_di(|p| with_app(|a| a.load_wav(&p, false)));
     // screenshots / debugging: start on the Practice page
     if std::env::var_os("HAZE_PRACTICE").is_some() {

@@ -6,7 +6,7 @@ import { ListView } from "std-widgets.slint";
 import { Menu, MenuItem } from "parts.slint";
 
 /// Modal scrim + centred card; a click on the scrim cancels.
-component Modal inherits Rectangle {
+export component Modal inherits Rectangle {
     in property <length> card-w;
     in property <length> card-h;
     callback dismissed();
@@ -350,14 +350,14 @@ export component T3kSplash inherits Modal {
         padding: 24px;
         spacing: 12px;
         Text {
-            text: "Cabinet IRs from TONE3000";
+            text: "IRs and amps from TONE3000";
             font-family: T.display;
             font-size: 24px;
             font-weight: 700;
             color: T.silk;
         }
         Text {
-            text: "Haze works with TONE3000 to give you the community's cabinet IRs. Sign in on TONE3000 in your browser and pick an IR pack: Haze downloads it into your IR library and keeps its creator and license with it.";
+            text: "Haze works with TONE3000 to give you the community's cabinet IRs and NAM amp captures. Sign in on TONE3000 in your browser and pick a tone: Haze downloads it into your library and keeps its creator and license with it.";
             wrap: word-wrap;
             color: T.text-2;
             vertical-stretch: 1;
@@ -379,6 +379,75 @@ export component T3kSplash inherits Modal {
                 primary: true;
                 text: "Continue to TONE3000";
                 clicked => { root.confirmed(); }
+            }
+        }
+    }
+}
+
+/// TONE3000 publishable key, asked for once (the first press of a TONE3000 button).
+export component T3kKeyDialog inherits Modal {
+    in property <string> key;
+    in property <string> error;
+    callback saved(string);
+    card-w: 560px;
+    card-h: 290px;
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        Text {
+            text: "TONE3000 key";
+            font-family: T.display;
+            font-size: 22px;
+            font-weight: 700;
+            color: T.silk;
+        }
+        Text {
+            text: "Paste the publishable key (client ID) from tone3000.com/settings, with http://127.0.0.1:47823/tone3000 added there as a redirect URI. Haze keeps it in tone3000.conf in your library. Never paste the secret key (t3k_cs_…).";
+            wrap: word-wrap;
+            color: T.text-2;
+            font-size: 12.5px;
+        }
+        Rectangle {
+            height: 38px;
+            border-radius: T.r;
+            background: T.bg;
+            border-width: 1px;
+            border-color: kin.has-focus ? T.accent-lo : T.line;
+            kin := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                text: root.key;
+                color: T.text;
+                font-family: T.mono;
+                single-line: true;
+                vertical-alignment: center;
+                init => { self.focus(); }
+                accepted => { root.saved(self.text); }
+            }
+        }
+        Text {
+            text: root.error;
+            color: T.danger;
+            font-size: 12px;
+            vertical-stretch: 1;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Powered by TONE3000";
+                color: T.text-3;
+                font-size: 11px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Btn {
+                text: "Cancel";
+                clicked => { root.dismissed(); }
+            }
+            Btn {
+                primary: true;
+                text: "Save key";
+                clicked => { root.saved(kin.text); }
             }
         }
     }

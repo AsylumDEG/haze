@@ -7,6 +7,7 @@ use crate::fx::{Comp, Echo, EqSlot, Verb};
 use crate::fxunit::FxUnit;
 use crate::pcfx::{PcFx, PcVals};
 use crate::conv::{builtin_cab, Convolver, IrSpectrum, CABS};
+use crate::nam::NamAmp;
 use crate::filters::{db, Fade, NoDenormals, Smooth};
 use crate::params::{EqKey, Meters, Params, EQ_SLOTS, FX_SLOTS, P};
 use crate::practice::{Drums, Kit, LoopAction, LoopState, Looper};
@@ -35,6 +36,8 @@ pub enum Cmd {
     Loop(LoopAction),
     /// Drum machine back to bar start (on start / tempo tap).
     DrumsRestart,
+    /// A NAM capture for the AMP stage (built, prewarmed and levelled off this thread), or none.
+    SetNam(Option<Box<NamAmp>>),
 }
 
 /// Objects the audio thread hands back to be dropped elsewhere.
@@ -42,6 +45,7 @@ pub enum Trash {
     Ir(Box<IrSpectrum>),
     Di(Box<Vec<f32>>),
     Loop(Box<[f32]>),
+    Nam(Box<NamAmp>),
 }
 
 pub struct Chain {
@@ -55,6 +59,8 @@ pub struct Chain {
     gate: Gate,
     drive: Drive,
     amp: Amp,
+    /// NAM capture played in place of `amp` while `P::NamOn` (nam.rs)
+    nam: Option<Box<NamAmp>>,
     /// one convolver per IR slot, so switching cabinets never rebuilds spectra
     cabs: [Convolver; 4],
     comp: Comp,
@@ -156,6 +162,7 @@ impl Chain {
             gate: Gate::new(fs),
             drive: Drive::new(fs),
             amp: Amp::new(fs),
+            nam: None,
             cabs: [cab(0), cab(1), cab(2), cab(2)],
             comp: Comp::new(fs),
             eqs: std::array::from_fn(|_| EqSlot::new(fs)),
@@ -238,6 +245,13 @@ impl Chain {
                 }
                 Cmd::Loop(a) => self.loop_request(a),
                 Cmd::DrumsRestart => self.drums.reset(),
+                Cmd::SetNam(n) => {
+                    if let Some(old) = std::mem::replace(&mut self.nam, n) {
+                        if let Err(rtrb::PushError::Full(t)) = self.trash.push(Trash::Nam(old)) {
+                            std::mem::forget(t);
+                        }
+                    }
+                }
             }
         }
     }
@@ -288,7 +302,12 @@ impl Chain {
         let voicing = p.get(P::AmpVoicing) as i32;
         let (gain, master, sag) = (p.get(P::AmpGain), p.get(P::AmpMaster), p.get(P::AmpSag));
         let tone = [p.get(P::AmpBass), p.get(P::AmpMid), p.get(P::AmpTreble), p.get(P::AmpPresence), p.get(P::AmpResonance)];
-        let cab_on = p.on(P::CabOn);
+        let mut cab_on = p.on(P::CabOn);
+        // ---- NAM capture (nam.rs) as the AMP stage: a full-rig capture brings its own cab
+        let nam_on = p.on(P::NamOn) && self.nam.is_some();
+        if nam_on && self.nam.as_ref().is_some_and(|n| n.full_rig()) {
+            cab_on = false;
+        }
         let cab = (p.get(P::CabIr) as usize).min(3);
         let comp_on = p.on(P::CompOn);
         let comp_pre = p.on(P::CompPre);
@@ -468,7 +487,11 @@ impl Chain {
             let [bass, mid, treble, pres, res]: [f32; 5] = std::array::from_fn(|k| self.knobs[K_TONE + k].next(tone[k]));
             let ag = self.amp_gain.next(gain);
             let mg = self.master.next(master);
-            x = self.amp.tick(x, voicing, ag, bass, mid, treble, pres, res, mg, sag);
+            x = match self.nam.as_mut().filter(|_| nam_on) {
+                // ---- NAM capture: GAIN drives it ±12 dB, VOLUME sets its level (noon = matched)
+                Some(n) => n.tick(x * (4.0 * ag - 2.0).exp2()) * n.trim * (4.0 * mg * mg),
+                None => self.amp.tick(x, voicing, ag, bass, mid, treble, pres, res, mg, sag),
+            };
             if run_cab {
                 self.fades.cab.next(cab_on);
                 x = self.fades.cab.mix(x, self.cabs[cab].tick(x));

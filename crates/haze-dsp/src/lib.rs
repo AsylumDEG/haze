@@ -15,6 +15,7 @@ pub mod filters;
 pub mod fx;
 pub mod fxunit;
 pub mod pcfx;
+pub mod nam;
 pub mod params;
 pub mod practice;
 pub mod tonestack;

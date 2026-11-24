@@ -80,6 +80,8 @@ pub struct PracticeCfg {
     pub ulen: [i32; USER_SLOTS],
     /// last cabinet IR picked from the IR library (file name in `irs/`), empty = built-in
     pub ir: String,
+    /// NAM capture playing as the amp (file name in `nam/`), empty = the modelled amp
+    pub nam: String,
     /// the TONE3000 intro was shown once (the terms ask for it before the first sign-in)
     pub t3k_seen: bool,
 }
@@ -109,6 +111,7 @@ impl Default for PracticeCfg {
             users: [rock, [0; 8], [0; 8], [0; 8]],
             ulen: [16; USER_SLOTS],
             ir: String::new(),
+            nam: String::new(),
             t3k_seen: false,
         }
     }
@@ -142,6 +145,7 @@ impl PracticeCfg {
                 ("slot", Some(n)) => c.slot = n.clamp(0, USER_SLOTS as i32 - 1) as usize,
                 ("t3k", Some(n)) => c.t3k_seen = n != 0,
                 ("ir", _) => c.ir = v.trim().to_string(),
+                ("nam", _) => c.nam = v.trim().to_string(),
                 ("mix", _) => list::<i32>(v).take(CHANNELS).enumerate().for_each(|(i, x)| c.mix[i] = x.clamp(0, 100)),
                 ("mute", _) => list::<i32>(v).take(CHANNELS).enumerate().for_each(|(i, x)| c.mute[i] = x != 0),
                 ("ulen", _) => list::<i32>(v).take(USER_SLOTS).enumerate().for_each(|(i, x)| c.ulen[i] = if x <= 12 { 12 } else { 16 }),
@@ -174,6 +178,9 @@ impl PracticeCfg {
         }
         if !self.ir.is_empty() {
             txt += &format!("ir={}\n", self.ir);
+        }
+        if !self.nam.is_empty() {
+            txt += &format!("nam={}\n", self.nam);
         }
         txt += &format!("mix={}\n", join(&mut self.mix.iter().map(|x| x.to_string())));
         txt += &format!("mute={}\n", join(&mut self.mute.iter().map(|x| (*x as i32).to_string())));
