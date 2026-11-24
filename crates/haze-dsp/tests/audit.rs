@@ -118,38 +118,6 @@ fn zipper() {
     zipper_case("output gain (smoothed)", &none, &|p, t| p.set(P::OutGainDb, -12.0 + 12.0 * t));
 }
 
-/// Click of switching a block on (at 1 s) and off again (at 2 s): peak of the 4 kHz
-/// high-passed output in the 25 ms after the switch, dB over the louder of the same measure in
-/// steady state before and after it (0 or below = no click). 196 Hz sine, clean amp.
-pub fn toggle_case(name: &str, setup: &dyn Fn(&Params), flag: P) -> (f64, f64) {
-    toggle_with(name, setup, &|p, on| p.set(flag, on as i32 as f32))
-}
-
-pub fn toggle_with(name: &str, setup: &dyn Fn(&Params), flip: &dyn Fn(&Params, bool)) -> (f64, f64) {
-    let p = clean_params();
-    setup(&p);
-    flip(&p, false);
-    let mut c = chain(&p);
-    let x = sine(196.0, 0.1, 48000 * 3);
-    let (on_at, off_at) = (48000 / BLOCK, 96000 / BLOCK);
-    let (l, _) = run(&mut c, &x, |b| {
-        if b == on_at {
-            flip(&p, true);
-        }
-        if b == off_at {
-            flip(&p, false);
-        }
-    });
-    let hp = highpass(&l, 4000.0);
-    let pk = peak(&l);
-    // (burst, steady) re the signal peak
-    let m = |t: usize| (db(peak(&hp[t - 64..t + 1200]) / pk), db(peak(&hp[t - 14400..t - 2400]).max(peak(&hp[t + 7200..t + 19200])) / pk));
-    let (on, off) = (m(on_at * BLOCK), m(off_at * BLOCK));
-    println!("{name:<22} on {:6.1} (steady {:6.1})   off {:6.1} (steady {:6.1})", on.0, on.1, off.0, off.1);
-    // the click: how far the burst stands above both the steady level and −80 dB
-    (on.0 - on.1.max(-80.0), off.0 - off.1.max(-80.0))
-}
-
 fn toggles() {
     println!("\n## block switch: 4 kHz high-passed peak in the 25 ms after the switch, dB re signal peak; steady = same measure away from it (196 Hz sine)");
     toggle_case("drive (boost)", &|p| {
