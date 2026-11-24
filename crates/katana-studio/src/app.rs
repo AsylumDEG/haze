@@ -1432,6 +1432,11 @@ impl App {
                 if ui.get_page() == 6 {
                     self.ensure_loop_buffer();
                 }
+                // the library IR picked last time (FFT of ≤ 8192 samples, once per engine start)
+                let last = crate::irlib::dir(self.lib.root()).join(&self.pr.ir);
+                if !self.pr.ir.is_empty() && last.is_file() {
+                    self.load_wav(&last.to_string_lossy(), true);
+                }
                 self.meter_timer.start(TimerMode::Repeated, Duration::from_millis(33), || with_app(|a| a.meter_frame()));
             }
             Err(e) => self.toast(format!("Audio engine: {e}"), true),
@@ -1667,6 +1672,87 @@ impl App {
         self.toast(format!("TAP {bpm} BPM · delay {ms:.0} ms"), false);
     }
 
+    /// LOAD IR: a .wav plays as is; a folder (an unzipped Tone3000 pack) is copied into the IR
+    /// library first and its first IR plays; an empty field steps to the next library IR.
+    fn load_ir(&mut self, path: &str) {
+        let path = path.trim().trim_matches(|c| c == '\'' || c == '"');
+        if path.is_empty() {
+            return self.ir_step(1);
+        }
+        let p = std::path::Path::new(path);
+        if p.is_dir() {
+            match crate::irlib::import(self.lib.root(), p) {
+                Ok(v) => {
+                    self.toast(format!("{} IRs in the library · ‹ › to browse", v.len()), false);
+                    self.load_wav(&v[0].to_string_lossy(), true);
+                }
+                Err(e) => self.toast(format!("IR import: {e}"), true),
+            }
+            return;
+        }
+        self.load_wav(path, true);
+    }
+
+    /// TONE3000 button: the intro once, then the picker.
+    fn t3k_pick(&mut self) {
+        if self.engine.is_none() {
+            return self.toast("Switch to the PC engine first", true);
+        }
+        if crate::t3k::client_id().is_none() {
+            return self.toast("TONE3000 is not set up in this build (HAZE_T3K_CLIENT_ID, see README)", true);
+        }
+        if !self.pr.t3k_seen {
+            self.ui().set_show_t3k(true);
+            return;
+        }
+        self.t3k_continue();
+    }
+
+    /// Runs the whole pick on its own thread (browser, loopback wait, downloads); the UI hears
+    /// back through the event loop. Nothing runs before the click or after the download.
+    fn t3k_continue(&mut self) {
+        if !self.pr.t3k_seen {
+            self.pr.t3k_seen = true;
+            self.save_practice_soon();
+        }
+        let Some(id) = crate::t3k::client_id() else { return };
+        let irs = crate::irlib::dir(self.lib.root());
+        let _ = std::thread::Builder::new().name("haze-tone3000".into()).spawn(move || {
+            let say = |m: String| {
+                let _ = slint::invoke_from_event_loop(move || with_app(|a| a.toast(m, false)));
+            };
+            let r = crate::t3k::pick_ir(&irs, &id, &say);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|a| match r {
+                    Ok(p) => {
+                        let n = p.files.len();
+                        a.load_wav(&p.files[0].to_string_lossy(), true);
+                        if n > 1 {
+                            a.toast(format!("{} · {n} IRs, ‹ › to browse", p.credit.line()), false);
+                        }
+                    }
+                    Err(e) => a.toast(e, true),
+                })
+            });
+        });
+    }
+
+    /// ‹ / ›: previous / next IR of the library, wrapping; from the built-in cab, the first one.
+    fn ir_step(&mut self, d: i32) {
+        let all = crate::irlib::list(self.lib.root());
+        if all.is_empty() {
+            self.toast("IR library is empty: paste a folder of .wav IRs (e.g. a Tone3000 pack)", true);
+            return;
+        }
+        let cur = all.iter().position(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == self.pr.ir));
+        let i = match cur {
+            Some(i) => (i as i32 + d).rem_euclid(all.len() as i32) as usize,
+            None if d < 0 => all.len() - 1,
+            None => 0,
+        };
+        self.load_wav(&all[i].to_string_lossy(), true);
+    }
+
     fn load_wav(&mut self, path: &str, ir: bool) {
         let path = path.trim().trim_matches(|c| c == '\'' || c == '"');
         let path = std::path::Path::new(path);
@@ -1677,7 +1763,9 @@ impl App {
         let fs = e.fs();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let res = if ir {
-            haze_dsp::conv::load_wav(path, fs, Some(8192)).map(|x| {
+            haze_dsp::conv::load_wav(path, fs, Some(8192)).map(|mut x| {
+                // downloaded IRs come at any level: match the built-in cabs
+                haze_dsp::conv::level_by_band(&mut x, fs);
                 let spec = haze_dsp::conv::IrSpectrum::new(&x, name.clone());
                 e.send(haze_dsp::Cmd::SetIr(3, Box::new(spec)))
             })
@@ -1688,8 +1776,20 @@ impl App {
             Ok(true) if ir => {
                 self.user_ir = true;
                 self.sync_dsp();
-                self.ui().set_ir_name(s(&name));
-                self.toast(format!("Cab IR: {name}"), false);
+                // a TONE3000 IR shows its credit wherever its name shows (the terms ask for it)
+                let label = match crate::t3k::credit(path) {
+                    Some(c) => format!("{} · {}", crate::irlib::label(path), c.line()),
+                    None => crate::irlib::label(path),
+                };
+                self.ui().set_ir_name(s(&label));
+                self.toast(format!("Cab IR: {label}"), false);
+                // remembered only when it lives in the library (a pasted path may go away)
+                let in_lib = path.parent() == Some(crate::irlib::dir(self.lib.root()).as_path());
+                let keep = if in_lib { name } else { String::new() };
+                if self.pr.ir != keep {
+                    self.pr.ir = keep;
+                    self.save_practice_soon();
+                }
             }
             Ok(true) => {
                 self.ui().set_di_name(s(&name));
@@ -2155,7 +2255,9 @@ impl App {
 
     fn on_device(&mut self, e: Event) {
         match e {
-            Event::Connected { port: _ } => {
+            Event::Connected { port, identity } => {
+                // one line on stderr: what a bug report needs to tell the models and firmwares apart
+                eprintln!("katana: {port} · {}", identity.hex());
                 self.connected = true;
                 let ui = self.ui();
                 ui.set_connected(true);
@@ -2885,7 +2987,10 @@ fn bind(ui: &MainWindow) {
     }));
     ui.on_bpm_changed(|b| with_app(|a| a.set_bpm(b)));
     ui.on_tap(|| with_app(|a| a.tap()));
-    ui.on_load_ir(|p| with_app(|a| a.load_wav(&p, true)));
+    ui.on_load_ir(|p| with_app(|a| a.load_ir(&p)));
+    ui.on_ir_step(|d| with_app(|a| a.ir_step(d)));
+    ui.on_t3k_pick(|| with_app(|a| a.t3k_pick()));
+    ui.on_t3k_continue(|| with_app(|a| a.t3k_continue()));
     ui.on_load_di(|p| with_app(|a| a.load_wav(&p, false)));
     // screenshots / debugging: start on the Practice page
     if std::env::var_os("HAZE_PRACTICE").is_some() {

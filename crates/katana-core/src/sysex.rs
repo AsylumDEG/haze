@@ -69,8 +69,39 @@ pub const IDENTITY_REQUEST: [u8; 6] = [0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7];
 
 /// Device id from an Identity Reply if it is a KATANA (family 0x33).
 pub fn parse_identity(msg: &[u8]) -> Option<u8> {
-    (msg.len() >= 8 && msg[0] == 0xF0 && msg[1] == 0x7E && msg[3] == 0x06 && msg[4] == 0x02 && msg[5] == ROLAND && msg[6] == 0x33)
-        .then_some(msg[2])
+    parse_identity_full(msg).filter(|i| i.family[0] == 0x33).map(|i| i.dev)
+}
+
+/// Universal Identity Reply of any Roland/BOSS device:
+/// `F0 7E dev 06 02 41 fam fam num num ver ver ver ver F7`.
+/// Kept whole so a report from an amp Haze does not know (Mk1, Gen 3) carries everything needed
+/// to tell the models apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    pub dev: u8,
+    pub family: [u8; 2],
+    pub number: [u8; 2],
+    pub version: [u8; 4],
+}
+
+impl Identity {
+    /// `fam 33 03 · num 00 00 · ver 05 00 00 00`
+    pub fn hex(&self) -> String {
+        let h = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ");
+        format!("fam {} · num {} · ver {}", h(&self.family), h(&self.number), h(&self.version))
+    }
+}
+
+pub fn parse_identity_full(msg: &[u8]) -> Option<Identity> {
+    if msg.len() < 15 || msg[0] != 0xF0 || msg[1] != 0x7E || msg[3] != 0x06 || msg[4] != 0x02 || msg[5] != ROLAND {
+        return None;
+    }
+    Some(Identity {
+        dev: msg[2],
+        family: [msg[6], msg[7]],
+        number: [msg[8], msg[9]],
+        version: [msg[10], msg[11], msg[12], msg[13]],
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,5 +156,12 @@ mod tests {
     fn identity() {
         let r = [0xF0, 0x7E, 0x00, 0x06, 0x02, 0x41, 0x33, 0x03, 0, 0, 5, 0, 0, 0, 0xF7];
         assert_eq!(parse_identity(&r), Some(0));
+        let i = parse_identity_full(&r).unwrap();
+        assert_eq!(i.hex(), "fam 33 03 · num 00 00 · ver 05 00 00 00");
+        // another Roland family: identified, but not taken for a KATANA
+        let other = [0xF0, 0x7E, 0x10, 0x06, 0x02, 0x41, 0x5A, 0x04, 1, 0, 1, 0, 0, 0, 0xF7];
+        assert_eq!(parse_identity(&other), None);
+        assert_eq!(parse_identity_full(&other).map(|i| i.dev), Some(0x10));
+        assert_eq!(parse_identity_full(&r[..8]), None);
     }
 }

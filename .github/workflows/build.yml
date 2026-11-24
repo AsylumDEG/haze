@@ -12,6 +12,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # TONE3000 publishable key (public by design, a repository variable, not a secret); empty = button off
+  HAZE_T3K_CLIENT_ID: ${{ vars.HAZE_T3K_CLIENT_ID }}
 
 jobs:
   linux:

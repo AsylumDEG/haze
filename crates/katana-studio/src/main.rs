@@ -5,6 +5,11 @@
 //! `haze import-windows`     find BOSS Tone Studio on mounted Windows partitions and import
 //! `haze list`               print the library
 //! `haze dump <tone>`        every parameter as BLOCK.PRM=value
+//! `haze probe [tone]`       hardware check: connect, identity, channel names (audition with a tone)
+//! `haze sysex-dump [port]`  read-only SysEx report of the amp on USB, for unsupported models
+//! `haze import-ir <wav|dir>` copy cabinet IRs (e.g. a Tone3000 pack) into the IR library
+//! `haze list-ir`            print the IR library
+//! `haze tone3000`           pick an IR pack on TONE3000 in the browser, download it into the library
 //! `haze derive <base> <name> BLOCK.PRM=value…`  new tone from a copy of <base>, saved to the library
 //! `haze dsp-render out.wav [s]` render the DI riff through the PC DSP chain
 //! `haze dsp-probe [input]`  open the audio device muted for 3 s, report callback load
@@ -23,6 +28,8 @@ mod eqcurve;
 mod pcfx;
 mod practice;
 mod history;
+mod irlib;
+mod t3k;
 mod neck;
 mod templates;
 #[cfg(test)]
@@ -157,6 +164,59 @@ fn main() {
             }
         }
         Some("probe") => probe(&lib, args.get(1).map(String::as_str)),
+        Some("sysex-dump") => {
+            // read-only report of an amp Haze does not know yet (Mk1, Gen 3), for a GitHub issue
+            let port = args.get(1).map(String::as_str);
+            match katana_midi::sysex_dump(port, std::time::Duration::from_secs(8)) {
+                Ok(txt) => {
+                    let out = std::path::Path::new("haze-sysex-dump.txt");
+                    match std::fs::write(out, &txt) {
+                        Ok(()) => println!("{txt}\nzapisane: {} (dołącz do zgłoszenia na GitHubie)", out.display()),
+                        Err(e) => println!("{txt}\nnie mogę zapisać {}: {e}", out.display()),
+                    }
+                }
+                Err(e) => {
+                    eprintln!("sysex-dump: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("import-ir") => {
+            let Some(p) = args.get(1) else { return eprintln!("użycie: haze import-ir <plik.wav|folder>") };
+            match irlib::import(lib.root(), std::path::Path::new(p)) {
+                Ok(v) => println!("IR w bibliotece: {} · {}", v.len(), irlib::dir(lib.root()).display()),
+                Err(e) => {
+                    eprintln!("błąd importu IR: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some("list-ir") => {
+            let all = irlib::list(lib.root());
+            for p in &all {
+                println!("{}", irlib::label(p));
+            }
+            println!("— {} IR · {}", all.len(), irlib::dir(lib.root()).display());
+        }
+        Some("tone3000") => {
+            // the same pick as the GUI's TONE3000 button, without the GUI
+            let Some(id) = t3k::client_id() else {
+                eprintln!("brak HAZE_T3K_CLIENT_ID (klucz publiczny z tone3000.com/settings)");
+                std::process::exit(2);
+            };
+            match t3k::pick_ir(&irlib::dir(lib.root()), &id, &|m| eprintln!("{m}")) {
+                Ok(p) => {
+                    println!("{}", p.credit.line());
+                    for f in &p.files {
+                        println!("  {}", f.display());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("dump") => {
             let Some(q) = args.get(1) else { return eprintln!("użycie: haze dump <brzmienie>") };
             dump(&find_tone(&lib, q).patch);
@@ -203,8 +263,8 @@ fn probe(lib: &Library, tone: Option<&str>) {
         }
     };
     dev.send(Cmd::Connect);
-    if let Event::Connected { port } = wait("połączenie", &mut |e| matches!(e, Event::Connected { .. })) {
-        println!("połączono: {port}");
+    if let Event::Connected { port, identity } = wait("połączenie", &mut |e| matches!(e, Event::Connected { .. })) {
+        println!("połączono: {port} · {}", identity.hex());
     }
     if let Event::SlotNames(n) = wait("nazwy kanałów", &mut |e| matches!(e, Event::SlotNames(_))) {
         println!("kanały: {}", n.join(" | "));

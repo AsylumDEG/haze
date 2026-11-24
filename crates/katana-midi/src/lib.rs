@@ -4,8 +4,11 @@
 //! a callback. Incoming MIDI arrives on the same channel as commands, so the thread sleeps
 //! in `recv()` when idle — no polling, no timers.
 
+mod dump;
+pub use dump::sysex_dump;
+
 use katana_core::patch::Patch;
-use katana_core::sysex::{self, SLOT_COUNT};
+use katana_core::sysex::{self, Identity, SLOT_COUNT};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -32,7 +35,8 @@ pub enum Cmd {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    Connected { port: String },
+    /// `identity`: the amp's Identity Reply, kept for bug reports (MkII vs Mk1 vs firmware).
+    Connected { port: String, identity: Identity },
     Disconnected(String),
     SlotNames(Vec<String>),
     CurrentSlot(u8),
@@ -329,17 +333,20 @@ impl Actor {
         let out = out.connect(&op, "katana-studio-out").map_err(|e| e.to_string())?;
         self.conn = Some(Conn { out, _inp, dev: 0x10 });
         self.raw_send(&sysex::IDENTITY_REQUEST)?;
-        let Some(dev) = self.wait_midi(Duration::from_millis(1500), sysex::parse_identity) else {
+        let katana = |m: &[u8]| sysex::parse_identity_full(m).filter(|i| i.family[0] == 0x33);
+        let Some(id) = self.wait_midi(Duration::from_millis(1500), katana) else {
             self.conn = None;
-            (self.emit)(Event::Disconnected("Katana does not answer the Identity Request".into()));
+            (self.emit)(Event::Disconnected(
+                "The amp does not answer as a KATANA MkII. Other models are not supported yet: `haze sysex-dump` makes a report".into(),
+            ));
             return Ok(());
         };
         if let Some(c) = self.conn.as_mut() {
-            c.dev = dev;
+            c.dev = id.dev;
         }
         // Editor mode: the amp reports knob turns and channel changes as DT1.
         self.dt1(sysex::EDITOR_COMMUNICATION_MODE, &[1])?;
-        (self.emit)(Event::Connected { port: port_name });
+        (self.emit)(Event::Connected { port: port_name, identity: id });
         self.read_names()?;
         let cur = self.rq1(sysex::CURRENT_PATCH_NUMBER, 2)?;
         (self.emit)(Event::CurrentSlot(cur[1]));

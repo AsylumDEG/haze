@@ -15,6 +15,12 @@ katana-core = { path = "../katana-core" }
 katana-midi = { path = "../katana-midi" }
 # already in the tree via slint; golden PNGs of `haze snapshot-check`
 png = "0.18"
+# TONE3000 IR picker: HTTPS (rustls, no OpenSSL), PKCE S256; only on a click, no background traffic
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+serde_json.workspace = true
 # CPU software renderer only: no GL/Vulkan context, partial redraws, small RSS.
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
 

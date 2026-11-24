@@ -228,6 +228,16 @@ pub fn builtin_cab(kind: usize, fs: f32) -> Vec<f32> {
     // level by the guitar's band, not by total energy: the old noise-tail cabs gave about
     // +4 dB there on a clean note, and more on distortion, whose fizz they let through; +7 dB
     // splits the difference so patches keep roughly their loudness
+    level_by_band(&mut x, fs);
+    x
+}
+
+/// In-band gain of the built-in cabinets (mean over 150 Hz–2.4 kHz), dB.
+const CAB_BAND_DB: f64 = 7.0;
+
+/// Scale an IR to the built-in cabinets' in-band gain, so a downloaded IR (often normalised to
+/// full scale, +20 dB louder) does not jump in level. Off the audio thread: a DFT at 5 bins.
+pub fn level_by_band(x: &mut [f32], fs: f32) {
     let bands = [150.0f64, 300.0, 600.0, 1200.0, 2400.0];
     let mean_db = bands
         .iter()
@@ -238,13 +248,19 @@ pub fn builtin_cab(kind: usize, fs: f32) -> Vec<f32> {
         })
         .sum::<f64>()
         / bands.len() as f64;
+    if !mean_db.is_finite() {
+        return;
+    }
     let g = 10f64.powf((CAB_BAND_DB - mean_db) / 20.0) as f32;
     x.iter_mut().for_each(|v| *v *= g);
-    x
 }
 
-/// In-band gain of the built-in cabinets (mean over 150 Hz–2.4 kHz), dB.
-const CAB_BAND_DB: f64 = 7.0;
+/// Length of a .wav in seconds, from its header only.
+pub fn wav_seconds(path: &std::path::Path) -> Result<f32, String> {
+    let r = hound::WavReader::open(path).map_err(|e| e.to_string())?;
+    let sr = r.spec().sample_rate.max(1);
+    Ok(r.duration() as f32 / sr as f32)
+}
 
 /// Unit energy, so switching IRs keeps the level.
 pub fn normalize(x: &mut [f32]) {
@@ -283,4 +299,33 @@ pub fn load_wav(path: &std::path::Path, fs: f32, max_len: Option<usize>) -> Resu
             a + (b - a) * f
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn band_db(x: &[f32], fs: f32) -> f64 {
+        let mut y = x.to_vec();
+        let before = y[0];
+        level_by_band(&mut y, fs);
+        // gain applied, in dB, says where the band level was: 7 dB minus the gain
+        CAB_BAND_DB - 20.0 * (y[0] as f64 / before as f64).log10()
+    }
+
+    #[test]
+    fn user_ir_lands_at_builtin_level() {
+        let fs = 48000.0;
+        // a "downloaded" IR: decaying impulse, peak at full scale (band level well above 7 dB)
+        let mut ir: Vec<f32> = (0..2048).map(|k| (-(k as f32) / 300.0).exp() * if k % 2 == 0 { 1.0 } else { 0.6 }).collect();
+        assert!(band_db(&ir, fs) > 20.0);
+        level_by_band(&mut ir, fs);
+        assert!((band_db(&ir, fs) - CAB_BAND_DB).abs() < 0.01);
+        // the built-in cabs sit at the same level
+        assert!((band_db(&builtin_cab(1, fs), fs) - CAB_BAND_DB).abs() < 0.01);
+        // silence: left alone, no NaN
+        let mut z = vec![0f32; 64];
+        level_by_band(&mut z, fs);
+        assert!(z.iter().all(|v| *v == 0.0));
+    }
 }

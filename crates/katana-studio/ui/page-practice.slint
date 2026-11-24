@@ -441,6 +441,10 @@ export component PracticePage inherits VerticalLayout {
     /// 0 tune, 1 decay, 2 swing, 3 humanise, 4 fills
     callback kit-set(int, int);
     callback load-ir(string);
+    /// -1 / +1: previous / next IR of the IR library
+    callback ir-step(int);
+    /// open TONE3000's IR picker in the browser
+    callback t3k-pick();
     callback load-di(string);
     callback engine-request();
 
@@ -528,7 +532,7 @@ export component PracticePage inherits VerticalLayout {
                     if path.text == "" && !path.has-focus: Text {
                         x: 10px;
                         width: parent.width - 20px;
-                        text: "Cab: " + root.ir-name + "  ·  DI: " + root.di-name + "  —  paste a .wav path";
+                        text: "Cab: " + root.ir-name + "  ·  DI: " + root.di-name + "  —  paste a .wav or an IR folder";
                         color: T.text-3;
                         font-size: 11px;
                         overflow: elide;
@@ -536,6 +540,9 @@ export component PracticePage inherits VerticalLayout {
                     }
                 }
             }
+            VerticalLayout { alignment: center; Key { text: "TONE3000"; clicked => { root.t3k-pick(); } } }
+            VerticalLayout { alignment: center; Key { text: "‹"; clicked => { root.ir-step(-1); } } }
+            VerticalLayout { alignment: center; Key { text: "›"; clicked => { root.ir-step(1); } } }
             VerticalLayout { alignment: center; Key { text: "LOAD IR"; clicked => { root.load-ir(path.text); } } }
             VerticalLayout { alignment: center; Key { text: "LOAD DI"; clicked => { root.load-di(path.text); } } }
         }

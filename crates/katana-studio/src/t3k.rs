@@ -1,0 +1,444 @@
+//! TONE3000 cabinet IRs, through TONE3000's own picker ("Select flow", OAuth 2.0 + PKCE S256).
+//!
+//! One click: the system browser opens TONE3000's IR browser (`format=ir`); the user signs in
+//! there and picks a tone; TONE3000 redirects to a loopback listener here with a code and the
+//! tone id. The code is exchanged for a token, the tone's IR files are downloaded one by one
+//! into the IR library, each with a `.t3k.json` note of title, creator and license (the terms
+//! require keeping them). The token is used for that one pick and dropped: nothing is stored,
+//! and there is no traffic other than this.
+//!
+//! Needs a publishable key (`client_id`) from tone3000.com/settings, with
+//! [`REDIRECT_URI`] registered there: `HAZE_T3K_CLIENT_ID` at build time or at run time.
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use base64::Engine as _;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const API: &str = "https://www.tone3000.com/api/v1";
+const PORT: u16 = 47823;
+pub const REDIRECT_URI: &str = "http://127.0.0.1:47823/tone3000";
+/// The picker waits this long for the user; the listener then gives the port back.
+const PICK_TIMEOUT: Duration = Duration::from_secs(600);
+/// An IR is tens of KB; anything this big is not one.
+const MAX_FILE: u64 = 8 << 20;
+
+pub fn client_id() -> Option<String> {
+    std::env::var("HAZE_T3K_CLIENT_ID")
+        .ok()
+        .or_else(|| option_env!("HAZE_T3K_CLIENT_ID").map(String::from))
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// What one pick brought into the library.
+#[derive(Debug, Clone)]
+pub struct Picked {
+    pub files: Vec<PathBuf>,
+    pub credit: Credit,
+}
+
+/// Attribution kept next to each downloaded IR.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Credit {
+    pub tone_id: u64,
+    pub title: String,
+    pub creator: String,
+    pub license: String,
+    pub url: String,
+}
+
+impl Credit {
+    /// `Mesa Rectifier 4x12 · by someone · CC-BY`
+    pub fn line(&self) -> String {
+        format!("{} · by {} · {}", self.title, self.creator, license_label(&self.license))
+    }
+}
+
+fn license_label(l: &str) -> String {
+    match l {
+        "t3k" => "T3K license".into(),
+        "cco" => "CC0".into(),
+        other => other.to_uppercase(),
+    }
+}
+
+fn sidecar(wav: &Path) -> PathBuf {
+    wav.with_extension("t3k.json")
+}
+
+/// The TONE3000 credit of a library IR, if it came from there.
+pub fn credit(wav: &Path) -> Option<Credit> {
+    let v: Value = serde_json::from_slice(&std::fs::read(sidecar(wav)).ok()?).ok()?;
+    Some(Credit {
+        tone_id: v["tone_id"].as_u64().unwrap_or(0),
+        title: v["title"].as_str()?.into(),
+        creator: v["creator"].as_str()?.into(),
+        license: v["license"].as_str().unwrap_or("").into(),
+        url: v["url"].as_str().unwrap_or("").into(),
+    })
+}
+
+fn rand_b64(n: usize) -> Result<String, String> {
+    let mut b = vec![0u8; n];
+    getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
+    Ok(B64.encode(b))
+}
+
+/// PKCE S256: base64url(sha256(verifier)), no padding.
+fn challenge(verifier: &str) -> String {
+    B64.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn dec(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                    Ok(v) => {
+                        out.push(v);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query(q: &str, key: &str) -> Option<String> {
+    q.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        (k == key).then(|| dec(v))
+    })
+}
+
+pub fn authorize_url(client_id: &str, challenge: &str, state: &str) -> String {
+    let p = [
+        ("client_id", client_id),
+        ("redirect_uri", REDIRECT_URI),
+        ("response_type", "code"),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+        ("state", state),
+        ("prompt", "select_tone"),
+        ("format", "ir"),
+        ("menubar", "true"),
+    ];
+    let q: Vec<String> = p.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
+    format!("{API}/oauth/authorize?{}", q.join("&"))
+}
+
+fn open_browser(url: &str) -> bool {
+    #[cfg(windows)]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    r.is_ok()
+}
+
+/// The port, taking it back from a previous pick still waiting (its listener exits on /cancel).
+fn bind() -> Result<TcpListener, String> {
+    match TcpListener::bind(("127.0.0.1", PORT)) {
+        Ok(l) => Ok(l),
+        Err(_) => {
+            if let Ok(mut s) = TcpStream::connect(("127.0.0.1", PORT)) {
+                let _ = s.write_all(b"GET /cancel HTTP/1.0\r\n\r\n");
+                let _ = s.read(&mut [0u8; 64]);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| format!("port {PORT} busy: {e}"))
+        }
+    }
+}
+
+fn reply(mut s: &TcpStream, status: &str, msg: &str) {
+    let body = format!(
+        "<!doctype html><meta charset=utf-8><title>Haze</title>\
+         <body style=\"font:16px system-ui;background:#141316;color:#e8e4ea;padding:48px\">\
+         <h2>{msg}</h2><p>You can close this tab and return to Haze. Powered by TONE3000.</p>"
+    );
+    let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+}
+
+/// Wait for TONE3000's redirect: (code, tone_id).
+fn wait_redirect(l: &TcpListener, state: &str) -> Result<(String, u64), String> {
+    let t0 = Instant::now();
+    // blocking accept: the thread sleeps until the browser comes back (no polling). A user who
+    // never returns leaves it asleep; the next pick wakes it with /cancel and takes the port.
+    for s in l.incoming() {
+        if t0.elapsed() > PICK_TIMEOUT {
+            return Err("TONE3000: timed out waiting for a pick".into());
+        }
+        let Ok(s) = s else { continue };
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut line = String::new();
+        if BufReader::new(&s).read_line(&mut line).is_err() {
+            continue;
+        }
+        let target = line.split_whitespace().nth(1).unwrap_or("");
+        let (path, q) = target.split_once('?').unwrap_or((target, ""));
+        match path {
+            "/cancel" => {
+                reply(&s, "200 OK", "Cancelled");
+                return Err("TONE3000: replaced by a newer pick".into());
+            }
+            "/tone3000" => {}
+            _ => {
+                reply(&s, "404 Not Found", "Not found");
+                continue;
+            }
+        }
+        if query(q, "state").as_deref() != Some(state) {
+            reply(&s, "400 Bad Request", "This link is not from the current Haze session");
+            continue;
+        }
+        if let Some(e) = query(q, "error") {
+            reply(&s, "200 OK", "Cancelled");
+            return Err(format!("TONE3000: {e}"));
+        }
+        let code = query(q, "code");
+        let tone = query(q, "tone_id").and_then(|t| t.parse().ok());
+        return match (code, tone) {
+            (Some(c), Some(t)) => {
+                reply(&s, "200 OK", "Got it — downloading into Haze");
+                Ok((c, t))
+            }
+            _ => {
+                reply(&s, "200 OK", "No tone picked");
+                Err("TONE3000: closed without picking a tone".into())
+            }
+        };
+    }
+    Err("TONE3000: listener closed".into())
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(30))
+        .user_agent(concat!("Haze/", env!("CARGO_PKG_VERSION")))
+        .build()
+}
+
+fn http_err(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(c, r) => {
+            let body = r.into_string().unwrap_or_default();
+            let msg = serde_json::from_str::<Value>(&body).ok().and_then(|v| {
+                v["error_description"].as_str().or(v["error"].as_str()).or(v["message"].as_str()).map(String::from)
+            });
+            format!("HTTP {c}{}", msg.map(|m| format!(": {m}")).unwrap_or_default())
+        }
+        other => other.to_string(),
+    }
+}
+
+fn get_json(a: &ureq::Agent, url: &str, token: &str) -> Result<Value, String> {
+    let r = a.get(url).set("Authorization", &format!("Bearer {token}")).call().map_err(http_err)?;
+    serde_json::from_reader(r.into_reader().take(MAX_FILE)).map_err(|e| e.to_string())
+}
+
+/// File-system-safe name, without the extension.
+fn safe(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c })
+        .collect::<String>()
+        .trim()
+        .trim_matches('.')
+        .chars()
+        .take(120)
+        .collect();
+    if t.is_empty() { "IR".into() } else { t }
+}
+
+/// Parse the tone JSON into the credit.
+pub fn credit_of(tone: &Value, id: u64) -> Credit {
+    let u = &tone["user"];
+    let creator = u["display_name"].as_str().filter(|s| !s.is_empty()).or(u["username"].as_str()).unwrap_or("unknown");
+    Credit {
+        tone_id: id,
+        title: tone["title"].as_str().unwrap_or("TONE3000 IR").into(),
+        creator: creator.into(),
+        license: tone["license"].as_str().unwrap_or("").into(),
+        url: tone["url"].as_str().unwrap_or("").into(),
+    }
+}
+
+/// Save one downloaded IR next to the others; identical bytes under the same name are kept.
+pub fn store(dir: &Path, base: &str, bytes: &[u8], credit: &Credit) -> Result<PathBuf, String> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(format!("{base}: not a .wav"));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut dst = dir.join(format!("{base}.wav"));
+    let mut n = 2;
+    while dst.exists() && std::fs::read(&dst).ok().as_deref() != Some(bytes) {
+        dst = dir.join(format!("{base} ({n}).wav"));
+        n += 1;
+    }
+    std::fs::write(&dst, bytes).map_err(|e| e.to_string())?;
+    let note = serde_json::json!({
+        "source": "TONE3000",
+        "tone_id": credit.tone_id,
+        "title": credit.title,
+        "creator": credit.creator,
+        "license": credit.license,
+        "url": credit.url,
+    });
+    std::fs::write(sidecar(&dst), serde_json::to_vec_pretty(&note).unwrap_or_default()).map_err(|e| e.to_string())?;
+    Ok(dst)
+}
+
+/// The whole pick, blocking: run it off the UI thread. `say` reports progress.
+pub fn pick_ir(irs: &Path, client_id: &str, say: &dyn Fn(String)) -> Result<Picked, String> {
+    let verifier = rand_b64(32)?;
+    let state = rand_b64(16)?;
+    let listener = bind()?;
+    let url = authorize_url(client_id, &challenge(&verifier), &state);
+    if !open_browser(&url) {
+        eprintln!("open this in a browser: {url}");
+    }
+    say("Pick an IR on TONE3000 in your browser…".into());
+    let (code, tone_id) = wait_redirect(&listener, &state)?;
+    drop(listener);
+
+    say("TONE3000: signing in…".into());
+    let a = agent();
+    let tok: Value = a
+        .post(&format!("{API}/oauth/token"))
+        .send_form(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("redirect_uri", REDIRECT_URI),
+            ("client_id", client_id),
+        ])
+        .map_err(http_err)
+        .and_then(|r| serde_json::from_reader(r.into_reader().take(1 << 16)).map_err(|e| e.to_string()))?;
+    let token = tok["access_token"].as_str().ok_or("TONE3000: no access token in the reply")?.to_string();
+
+    let tone = get_json(&a, &format!("{API}/tones/{tone_id}"), &token)?;
+    let credit = credit_of(&tone, tone_id);
+    if tone["format"].as_str().is_some_and(|f| f != "ir") {
+        return Err(format!("“{}” is not an IR pack (format {})", credit.title, tone["format"]));
+    }
+    let models = get_json(&a, &format!("{API}/models?tone_id={tone_id}&page_size=300"), &token)?;
+    let list = models["data"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return Err(format!("“{}” has no files", credit.title));
+    }
+    let mut files = vec![];
+    for (i, m) in list.iter().enumerate() {
+        let (Some(name), Some(url)) = (m["name"].as_str(), m["model_url"].as_str()) else { continue };
+        say(format!("TONE3000: {} ({}/{})", name, i + 1, list.len()));
+        let r = a.get(url).set("Authorization", &format!("Bearer {token}")).call().map_err(http_err)?;
+        let mut bytes = vec![];
+        r.into_reader().take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        let base = safe(&format!("{} - {}", credit.title, name.trim_end_matches(".wav")));
+        match store(irs, &base, &bytes, &credit) {
+            Ok(p) => files.push(p),
+            Err(e) => eprintln!("TONE3000: skipped {e}"),
+        }
+    }
+    if files.is_empty() {
+        return Err(format!("“{}”: no .wav IRs among its files", credit.title));
+    }
+    Ok(Picked { files, credit })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_rfc7636_vector() {
+        // RFC 7636 appendix B
+        assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    }
+
+    #[test]
+    fn authorize_url_is_encoded() {
+        let u = authorize_url("pk_1", "abc", "s/t");
+        assert!(u.starts_with("https://www.tone3000.com/api/v1/oauth/authorize?client_id=pk_1&"));
+        assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A47823%2Ftone3000"));
+        assert!(u.contains("state=s%2Ft") && u.contains("prompt=select_tone") && u.contains("format=ir"));
+    }
+
+    /// Network: the TLS stack reaches the API and an error body is read (`--ignored` to run).
+    #[test]
+    #[ignore]
+    fn api_reachable() {
+        let e = get_json(&agent(), &format!("{API}/user"), "invalid").unwrap_err();
+        assert!(e.starts_with("HTTP 401"), "{e}");
+    }
+
+    #[test]
+    fn redirect_query() {
+        let q = "code=a%2Bb&state=xyz&tone_id=42&name=Two+words";
+        assert_eq!(query(q, "code").as_deref(), Some("a+b"));
+        assert_eq!(query(q, "tone_id").as_deref(), Some("42"));
+        assert_eq!(query(q, "name").as_deref(), Some("Two words"));
+        assert_eq!(query(q, "error"), None);
+        assert_eq!(dec("100%"), "100%");
+    }
+
+    #[test]
+    fn loopback_redirect_roundtrip() {
+        // a stand-in for the browser: the listener takes the matching redirect, rejects others
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || wait_redirect(&l, "st8"));
+        let hit = |path: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let mut r = String::new();
+            let _ = s.read_to_string(&mut r);
+            r
+        };
+        assert!(hit("/favicon.ico").starts_with("HTTP/1.1 404"));
+        assert!(hit("/tone3000?code=c&state=WRONG&tone_id=1").starts_with("HTTP/1.1 400"));
+        assert!(hit("/tone3000?code=c1&state=st8&tone_id=77").contains("downloading"));
+        assert_eq!(h.join().unwrap(), Ok(("c1".into(), 77)));
+    }
+
+    #[test]
+    fn store_keeps_credit_and_rejects_non_wav() {
+        let d = std::env::temp_dir().join(format!("haze-t3k-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let tone = serde_json::json!({
+            "title": "Mesa 4x12", "license": "cc-by",
+            "user": {"username": "cabguy", "display_name": null}, "url": "https://www.tone3000.com/tones/x-1"
+        });
+        let c = credit_of(&tone, 1);
+        assert_eq!(c.line(), "Mesa 4x12 · by cabguy · CC-BY");
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        wav.extend([0u8; 32]);
+        let p = store(&d, &safe("Mesa 4x12 - SM57: cap/edge"), &wav, &c).unwrap();
+        assert_eq!(p.file_name().unwrap(), "Mesa 4x12 - SM57_ cap_edge.wav");
+        assert_eq!(credit(&p), Some(c.clone()));
+        // same bytes again: same file
+        assert_eq!(store(&d, &safe("Mesa 4x12 - SM57: cap/edge"), &wav, &c).unwrap(), p);
+        assert!(store(&d, "x", b"<html>not found</html>", &c).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

@@ -173,7 +173,31 @@ haze import ~/Downloads/my-tones.tsl   # a .tsl file or a Tone Studio folder
 haze import-windows                     # find Tone Studio (on Linux: on a mounted Windows partition)
 haze list                               # every tone in the library
 haze probe "80s Lead"                   # hardware check: connect, audition, read back
+haze import-ir ~/Downloads/some-ir-pack # cabinet IRs (.wav, or a folder such as an unzipped Tone3000 pack)
+haze list-ir                            # the IR library; browse it with ‹ › on the Practice page
+haze tone3000                           # pick an IR pack on TONE3000 in the browser, download it
+haze sysex-dump                         # read-only report of the amp on USB, for unsupported models
 ```
+
+**Cabinet IRs.** The PC engine plays any cabinet IR (`.wav`, up to 170 ms). Paste a file or a folder
+into the field on the Practice page, or use `haze import-ir`: folders are copied into the IR library
+(`irs/` next to the tones), levelled to match the built-in cabinets, and the last one you picked comes
+back next time. The KATANA itself cannot load IRs, so this is PC mode only.
+
+**TONE3000.** The **TONE3000** button on the Practice page opens [TONE3000](https://www.tone3000.com)'s
+IR browser in your web browser. Sign in there, pick an IR pack, and Haze downloads its files into the IR
+library and plays the first one. Each IR keeps its title, creator and license (`<name>.t3k.json` beside
+the `.wav`), and the creator shows wherever the IR's name does. The sign-in token is used for that one
+pick and never stored; Haze contacts TONE3000 only when you press the button. IR packs downloaded from
+the website by hand work too: unzip them and paste the folder. Powered by TONE3000.
+
+Building it yourself: the button needs a publishable key from tone3000.com/settings, with
+`http://127.0.0.1:47823/tone3000` added as a redirect URI. Pass it at build time
+(`HAZE_T3K_CLIENT_ID=… cargo build --release`) or at run time (same variable).
+
+**KATANA Mk1 and Gen 3.** Not supported yet: their parameter maps differ from the MkII's in ways
+nobody has captured, and the developer has neither. If you own one, `haze sysex-dump` writes a read-only report (it sends no writes to the amp);
+open an issue with the *Support for another KATANA* template and attach it.
 
 ## Real numbers wanted
 

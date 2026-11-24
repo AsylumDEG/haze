@@ -340,3 +340,46 @@ export component KeysDialog inherits Modal {
         }
     }
 }
+
+/// Before the first TONE3000 sign-in: what happens and where the IRs come from.
+export component T3kSplash inherits Modal {
+    callback confirmed();
+    card-w: 520px;
+    card-h: 262px;
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        Text {
+            text: "Cabinet IRs from TONE3000";
+            font-family: T.display;
+            font-size: 24px;
+            font-weight: 700;
+            color: T.silk;
+        }
+        Text {
+            text: "Haze works with TONE3000 to give you the community's cabinet IRs. Sign in on TONE3000 in your browser and pick an IR pack: Haze downloads it into your IR library and keeps its creator and license with it.";
+            wrap: word-wrap;
+            color: T.text-2;
+            vertical-stretch: 1;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Powered by TONE3000";
+                color: T.text-3;
+                font-size: 11px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Btn {
+                text: "Cancel";
+                clicked => { root.dismissed(); }
+            }
+            Btn {
+                primary: true;
+                text: "Continue to TONE3000";
+                clicked => { root.confirmed(); }
+            }
+        }
+    }
+}

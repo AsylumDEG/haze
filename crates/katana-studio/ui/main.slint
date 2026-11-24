@@ -25,7 +25,7 @@ import { NeckDot } from "neck.slint";
 import { NeckPage } from "page-neck.slint";
 import { PcFxPage, PcCard, PcCtl } from "page-pcfx.slint";
 import { Picker } from "picker.slint";
-import { SlotPicker, ConfirmWrite, ImportDialog, AddToSetlist, TagsDialog, KeysDialog } from "dialogs.slint";
+import { SlotPicker, ConfirmWrite, ImportDialog, AddToSetlist, TagsDialog, KeysDialog, T3kSplash } from "dialogs.slint";
 import { LiveView } from "live.slint";
 import { EmptyState } from "art.slint";
 
@@ -280,6 +280,10 @@ export component MainWindow inherits Window {
     callback kit-set(int, int);
     callback tap();
     callback load-ir(string);
+    callback ir-step(int);
+    callback t3k-pick();
+    callback t3k-continue();
+    in-out property <bool> show-t3k;
     callback load-di(string);
     callback dsp-voicing-picked(int);
     callback tag-picked(string);
@@ -1422,6 +1426,8 @@ export component MainWindow inherits Window {
                 mix-reset(c) => { root.mix-reset(c); }
                 kit-set(k, v) => { root.kit-set(k, v); }
                 load-ir(f) => { root.load-ir(f); }
+                ir-step(d) => { root.ir-step(d); }
+                t3k-pick => { root.t3k-pick(); }
                 load-di(f) => { root.load-di(f); }
                 engine-request => { mode-picked(false); }
             }
@@ -1574,6 +1580,14 @@ export component MainWindow inherits Window {
         picked(id) => {
             tone-add-to(add-tone, id);
             add-tone = -1;
+        }
+    }
+
+    if show-t3k: T3kSplash {
+        dismissed => { show-t3k = false; }
+        confirmed => {
+            show-t3k = false;
+            t3k-continue();
         }
     }
 

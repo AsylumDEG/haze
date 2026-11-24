@@ -54,7 +54,7 @@ fn s(x: impl AsRef<str>) -> SharedString {
 }
 
 /// Practice settings: tempo, groove, metronome, looper sync, speed trainer, mixer, kit, grooves.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PracticeCfg {
     pub bpm: i32,
     /// preset 0..`USER`-1, or `USER` for the user groove in `slot`
@@ -78,6 +78,10 @@ pub struct PracticeCfg {
     pub slot: usize,
     pub users: [[u32; 8]; USER_SLOTS],
     pub ulen: [i32; USER_SLOTS],
+    /// last cabinet IR picked from the IR library (file name in `irs/`), empty = built-in
+    pub ir: String,
+    /// the TONE3000 intro was shown once (the terms ask for it before the first sign-in)
+    pub t3k_seen: bool,
 }
 
 impl Default for PracticeCfg {
@@ -104,6 +108,8 @@ impl Default for PracticeCfg {
             slot: 0,
             users: [rock, [0; 8], [0; 8], [0; 8]],
             ulen: [16; USER_SLOTS],
+            ir: String::new(),
+            t3k_seen: false,
         }
     }
 }
@@ -134,6 +140,8 @@ impl PracticeCfg {
                 ("human", Some(n)) => c.human = n.clamp(0, 100),
                 ("fills", Some(n)) => c.fills = n.clamp(0, 3),
                 ("slot", Some(n)) => c.slot = n.clamp(0, USER_SLOTS as i32 - 1) as usize,
+                ("t3k", Some(n)) => c.t3k_seen = n != 0,
+                ("ir", _) => c.ir = v.trim().to_string(),
                 ("mix", _) => list::<i32>(v).take(CHANNELS).enumerate().for_each(|(i, x)| c.mix[i] = x.clamp(0, 100)),
                 ("mute", _) => list::<i32>(v).take(CHANNELS).enumerate().for_each(|(i, x)| c.mute[i] = x != 0),
                 ("ulen", _) => list::<i32>(v).take(USER_SLOTS).enumerate().for_each(|(i, x)| c.ulen[i] = if x <= 12 { 12 } else { 16 }),
@@ -161,6 +169,12 @@ impl PracticeCfg {
             "tune={}\ndecay={}\nswing={}\nhuman={}\nfills={}\nslot={}\n",
             self.tune, self.decay, self.swing, self.human, self.fills, self.slot
         );
+        if self.t3k_seen {
+            txt += "t3k=1\n";
+        }
+        if !self.ir.is_empty() {
+            txt += &format!("ir={}\n", self.ir);
+        }
         txt += &format!("mix={}\n", join(&mut self.mix.iter().map(|x| x.to_string())));
         txt += &format!("mute={}\n", join(&mut self.mute.iter().map(|x| (*x as i32).to_string())));
         txt += &format!("ulen={}\n", join(&mut self.ulen.iter().map(|x| x.to_string())));
