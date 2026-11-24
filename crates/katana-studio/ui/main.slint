@@ -108,6 +108,9 @@ export component MainWindow inherits Window {
     in property <int> kit-fills: 2;
     in property <string> ir-name: "built-in (per amp)";
     in property <string> di-name: "built-in riff";
+    /// Practice page tab: 0 Drums, 1 Looper, 2 Trainer, 3 Mixer, 4 Sound
+    in property <int> practice-tab;
+    callback practice-tab-picked(int);
     in property <int> dsp-voicing: -1;
     in property <string> tuner-note: "—";
     in property <float> tuner-cents;
@@ -1428,6 +1431,8 @@ export component MainWindow inherits Window {
                 kit-fills: kit-fills;
                 ir-name: ir-name;
                 di-name: di-name;
+                tab: practice-tab;
+                tab-picked(t) => { root.practice-tab-picked(t); }
                 loop-action(a) => { root.loop-action(a); }
                 drum-toggled(o) => { root.drum-toggled(o); }
                 drum-pattern-picked(i) => { root.drum-pattern-picked(i); }
@@ -1450,6 +1455,7 @@ export component MainWindow inherits Window {
                 load-ir(f) => { root.load-ir(f); }
                 ir-step(d) => { root.ir-step(d); }
                 t3k-pick => { root.t3k-pick(); }
+                ir-library => { root.ir-library(); }
                 load-di(f) => { root.load-di(f); }
                 engine-request => { mode-picked(false); }
             }

@@ -1525,7 +1525,7 @@ impl App {
                 ui.set_drum_step(m.drum_step.load(Relaxed) as i32);
             }
             if let Some(p) = self.prui.as_mut() {
-                p.meters(&m, on_page);
+                p.meters(&m, on_page && ui.get_practice_tab() == crate::practice::TAB_MIXER);
             }
         }
         // the speed trainer moves the tempo from the audio thread
@@ -3274,6 +3274,11 @@ fn bind(ui: &MainWindow) {
     ui.on_load_ir(|p| with_app(|a| a.load_ir(&p)));
     ui.on_ir_step(|d| with_app(|a| a.ir_step(d)));
     ui.on_t3k_pick(|| with_app(|a| a.t3k_pick()));
+    ui.on_practice_tab_picked(|t| with_app(|a| {
+        a.pr.tab = t.clamp(0, crate::practice::TABS - 1);
+        a.ui().set_practice_tab(a.pr.tab);
+        a.save_practice_soon();
+    }));
     ui.on_t3k_continue(|| with_app(|a| a.t3k_continue()));
     ui.on_t3k_key_request(|| with_app(|a| a.t3k_key_request()));
     ui.on_t3k_key_saved(|k| with_app(|a| a.t3k_key_saved(&k)));

@@ -86,6 +86,10 @@ pub fn render(lib: katana_core::Library, out: &str, tab: i32, hover: Option<(f32
             }
         }
     }
+    // HAZE_PRACTICE_TAB=n: Practice page tab (0 Drums, 1 Looper, 2 Trainer, 3 Mixer, 4 Sound)
+    if let Some(t) = std::env::var("HAZE_PRACTICE_TAB").ok().and_then(|v| v.parse().ok()) {
+        ui.invoke_practice_tab_picked(t);
+    }
     if std::env::var_os("HAZE_PICKER").is_some() {
         ui.set_show_picker(true);
     }
