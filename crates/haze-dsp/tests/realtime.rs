@@ -419,7 +419,10 @@ fn reverb_tails_decay_for_every_type() {
         let late = rms(&out[20 * s..22 * s]);
         // a runaway saturates the limiter (and the NaN guard would later wipe it): the tail
         // has to be quieter than the playing that fed it
-        assert!(early < during * 0.5, "type {ty}: tail louder than the input ({early} vs {during})");
+        // (a runaway sits at or above the playing level; a healthy 7.4 s tail with two
+        // feedback delays on top measures −6 dB here, since cubic delay reads stopped
+        // darkening every repeat: 0.6 = −4.4 dB keeps a margin both ways)
+        assert!(early < during * 0.6, "type {ty}: tail louder than the input ({early} vs {during})");
         eprintln!("reverb {ty}: 1 s after the input {:.1} dBFS, 18 s after {:.1} dBFS", 20.0 * (early + 1e-12).log10(), 20.0 * (late + 1e-12).log10());
         assert!(late < early * 0.01, "type {ty}: tail must decay by 40 dB ({early} → {late})");
     }

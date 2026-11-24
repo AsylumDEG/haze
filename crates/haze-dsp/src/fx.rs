@@ -38,6 +38,8 @@ pub struct Comp {
     thresh: f32,
     slope: f32,
     makeup: f32,
+    /// make-up gain as applied, gliding to `makeup` (a LEVEL move stepped per buffer)
+    makeup_s: f32,
     tone: Biquad,
     tone_on: bool,
     key: [f32; 6],
@@ -59,6 +61,7 @@ impl Comp {
             thresh: 0.0,
             slope: 0.0,
             makeup: 1.0,
+            makeup_s: f32::NAN,
             tone: Biquad::new(),
             tone_on: false,
             key: [f32::NAN; 6],
@@ -103,7 +106,11 @@ impl Comp {
         };
         let target = -red;
         self.gr += (target - self.gr) * if target < self.gr { self.att } else { self.rel };
-        let y = x * db(self.gr) * self.makeup;
+        if self.makeup_s.is_nan() {
+            self.makeup_s = self.makeup;
+        }
+        self.makeup_s += (self.makeup - self.makeup_s) * 0.002;
+        let y = x * db(self.gr) * self.makeup_s;
         if self.tone_on {
             self.tone.tick(y)
         } else {
@@ -126,25 +133,59 @@ pub struct EqSlot {
     n: usize,
     level: f32,
     kind: i32,
+    /// values the filters are designed for (`cur`) and the ones asked for (`key`): a knob move
+    /// glides there over ~20 ms, redesigned every 16 samples, instead of stepping once per
+    /// buffer (a zipper 30 dB above the held knob's floor)
     key: [f32; 11],
+    cur: [f32; 11],
+    level_s: f32,
+    n_tick: u32,
 }
 
 impl EqSlot {
     pub fn new(fs: f32) -> Self {
-        EqSlot { fs, f: [Biquad::new(); EQ_N], n: 0, level: 1.0, kind: -1, key: [f32::NAN; 11] }
+        EqSlot { fs, f: [Biquad::new(); EQ_N], n: 0, level: 1.0, kind: -1, key: [f32::NAN; 11], cur: [f32::NAN; 11], level_s: 1.0, n_tick: 0 }
     }
 
     pub fn set(&mut self, kind: i32, v: &[f32; 11]) {
         if kind == self.kind && *v == self.key {
             return;
         }
+        self.key = *v;
         if kind != self.kind {
+            // a new EQ type starts where it is set, no glide
             for f in &mut self.f {
                 f.reset();
             }
+            self.kind = kind;
+            self.cur = *v;
+            self.design();
+            self.level_s = self.level;
         }
-        self.kind = kind;
-        self.key = *v;
+    }
+
+    /// One glide step of the designed values towards the asked ones (every 16 samples).
+    fn glide(&mut self) {
+        let k = 1.0 - (-16.0 / (0.02 * self.fs)).exp();
+        let mut moved = false;
+        for i in 0..11 {
+            let (c, t) = (self.cur[i], self.key[i]);
+            if c == t {
+                continue;
+            }
+            // cut filters switch between "flat" (0) and a frequency: no glide through 0 Hz
+            let snap = self.kind == 0 && (i == 0 || i == 9) && (c <= 0.0 || t <= 0.0);
+            let n = if snap || (t - c).abs() < 1e-3 * t.abs().max(1.0) { t } else { c + (t - c) * k };
+            self.cur[i] = n;
+            moved = true;
+        }
+        if moved {
+            self.design();
+        }
+    }
+
+    fn design(&mut self) {
+        let (kind, v) = (self.kind, self.cur);
         let fs = self.fs;
         let top = 0.45 * fs;
         if kind == 1 {
@@ -179,10 +220,15 @@ impl EqSlot {
 
     #[inline]
     pub fn tick(&mut self, mut x: f32) -> f32 {
+        self.n_tick = self.n_tick.wrapping_add(1);
+        if self.n_tick % 16 == 0 && self.cur != self.key {
+            self.glide();
+        }
         for f in &mut self.f[..self.n] {
             x = f.tick(x);
         }
-        x * self.level
+        self.level_s += (self.level - self.level_s) * 0.002;
+        x * self.level_s
     }
 }
 
@@ -361,16 +407,26 @@ impl Echo {
 pub const REVERB_TYPES: [(i32, &str); 5] = [(1, "Room"), (3, "Hall"), (4, "Plate"), (5, "Spring"), (6, "Modulate")];
 
 const FDN_N: usize = 8;
-const FDN_LEN: [f32; FDN_N] = [1031.0, 1327.0, 1523.0, 1789.0, 2053.0, 2311.0, 2617.0, 2903.0];
+/// Line lengths at 48 kHz before the type's scale. A quarter longer than they were: 12 % more
+/// total delay means more modes per Hz, so they overlap instead of ringing one by one
+/// (measured: the strongest 1 % of a room tail's spectrum held 11.5 % of its energy, 7.8 %
+/// now; white noise holds 5.5 %)
+const FDN_LEN: [f32; FDN_N] = [1277.0, 1637.0, 1901.0, 2221.0, 2551.0, 2879.0, 3229.0, 3583.0];
 const DIFF_LEN: [f32; 4] = [142.0, 107.0, 379.0, 277.0];
 /// input polarity per line: decorrelates the lines from the first Hadamard row
 const INJ_SIGN: [f32; FDN_N] = [1.0, -1.0, 1.0, 1.0, -1.0, 1.0, -1.0, -1.0];
 const INJ: f32 = 0.35;
 /// longest line scale of any type, plus room for the modulation swing
 const MAX_SCALE: f32 = 1.4;
+/// in-loop damping cutoffs scale: the lines used to read through linear interpolation, a
+/// low-pass of its own on every pass; with cubic reads and longer lines the tails came out
+/// 5–9 dB brighter (3–6 kHz over 0.3–1 kHz). This puts every type back within ~1 dB of its
+/// old colour
+const DAMP_K: f32 = 0.85;
 
-/// 8-line feedback delay network, Hadamard mixing, 4 input diffusers, stereo pre-delay.
-/// Every line's length drifts slowly (a few samples, ~0.5 Hz, a different rate per line):
+/// 8-line feedback delay network, Hadamard mixing, 4 input diffusers (longer for the big
+/// spaces), stereo pre-delay.
+/// Every line's length drifts slowly (10–20 samples, ~0.5 Hz, a different rate per line):
 /// that breaks the fixed comb resonances that make a static FDN ring metallic. MODULATE
 /// swings the lengths by ~0.6 ms for the Katana's chorused, washy tail.
 ///
@@ -411,7 +467,7 @@ impl Verb {
             g: [0.0; FDN_N],
             damp: [0.0; FDN_N],
             damp_a: 0.0,
-            diff: std::array::from_fn(|i| DelayLine::new((DIFF_LEN[i] * k) as usize + 4)),
+            diff: std::array::from_fn(|i| DelayLine::new((DIFF_LEN[i] * MAX_SCALE * k) as usize + 4)),
             diff_len: std::array::from_fn(|i| (DIFF_LEN[i] * k).round()),
             diff_g: 0.6,
             pre_l: DelayLine::new((0.52 * fs) as usize),
@@ -460,13 +516,18 @@ impl Verb {
         }
         // (line scale, in-loop damping Hz, length swing in samples at 48 kHz, LFO Hz)
         let (scale, damp_hz, swing, lfo) = match ty {
-            0 | 1 => (0.55, 6500.0, 3.0, 0.7),
-            2 | 3 => (1.25, 5000.0, 5.0, 0.5),
-            4 => (0.85, 9000.0, 4.0, 0.9),
-            5 => (0.42, 4200.0, 2.0, 0.6),
+            0 | 1 => (0.55, 6500.0, 16.0, 0.55),
+            2 | 3 => (1.25, 5000.0, 20.0, 0.4),
+            4 => (0.85, 9000.0, 16.0, 0.45),
+            5 => (0.42, 4200.0, 10.0, 0.5),
             _ => (1.3, 6000.0, 28.0, 0.55),
         };
         let rt = rt.clamp(0.1, 10.0);
+        // input diffusers: up to 1.4x longer for a hall, 0.7x for a spring
+        let dscale = f32::clamp(scale, 0.7, MAX_SCALE);
+        for i in 0..4 {
+            self.diff_len[i] = (DIFF_LEN[i] * dscale * k).round().max(2.0);
+        }
         for i in 0..FDN_N {
             self.len[i] = FDN_LEN[i] * scale * k;
             self.g[i] = 10f32.powf(-3.0 * self.len[i] / (rt * fs));
@@ -474,7 +535,7 @@ impl Verb {
             self.rot[i] = (w.cos(), w.sin());
         }
         self.depth = swing * k;
-        self.damp_a = (-TAU * damp_hz / fs).exp();
+        self.damp_a = (-TAU * damp_hz * DAMP_K / fs).exp();
         let plate = ty == 4;
         self.diff_g = (0.35 + 0.35 * density.clamp(0.0, 1.0) + if plate { 0.05 } else { 0.0 }).min(0.75);
         for c in &mut self.chirp {
@@ -507,8 +568,8 @@ impl Verb {
         let fs = self.fs;
         self.pre_l.push(l);
         self.pre_r.push(r);
-        let d = (pre_ms * 0.001 * fs).clamp(0.0, 0.5 * fs);
-        let (xl, xr) = (self.pre_l.read(d), self.pre_r.read(d));
+        let d = (pre_ms * 0.001 * fs).clamp(0.0, 0.5 * fs) as usize;
+        let (xl, xr) = (self.pre_l.tap(d), self.pre_r.tap(d));
         let mut x = (xl + xr) * 0.5;
         let side = (xl - xr) * 0.5;
         if self.ty == 5 {
@@ -517,7 +578,7 @@ impl Verb {
             }
         }
         for i in 0..4 {
-            let dl = self.diff[i].read(self.diff_len[i] - 1.0);
+            let dl = self.diff[i].tap(self.diff_len[i] as usize - 1);
             let v = x + dl * self.diff_g;
             self.diff[i].push(flush(v));
             x = dl - v * self.diff_g;

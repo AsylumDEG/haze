@@ -7,7 +7,7 @@ use crate::fx::{Comp, Echo, EqSlot, Verb};
 use crate::fxunit::FxUnit;
 use crate::pcfx::{PcFx, PcVals};
 use crate::conv::{builtin_cab, Convolver, IrSpectrum, CABS};
-use crate::filters::{db, Smooth};
+use crate::filters::{db, Fade, NoDenormals, Smooth};
 use crate::params::{EqKey, Meters, Params, EQ_SLOTS, FX_SLOTS, P};
 use crate::practice::{Drums, Kit, LoopAction, LoopState, Looper};
 use std::sync::atomic::Ordering;
@@ -87,10 +87,45 @@ pub struct Chain {
     loop_fader: Smooth,
     master: Smooth,
     amp_gain: Smooth,
+    /// bypass crossfades: gate, comp, drive, cab, mod, delay, delay 2, reverb, EQ slots, units
+    fades: Fades,
+    /// knobs that would step once per buffer otherwise: drive amount / tone / level, amp bass /
+    /// mid / treble / presence / resonance, mod depth / mix, delay mix / direct ×2, reverb
+    /// mix / direct
+    knobs: [Smooth; KNOBS],
+    /// delay, delay 2, reverb still ringing after being switched off (trails)
+    ring: [bool; 3],
     /// start-up fade-in (0..1): filters, cab and amp settle without a click on engine start
     fade: f32,
     fade_step: f32,
 }
+
+struct Fades {
+    gate: Fade,
+    comp: Fade,
+    drive: Fade,
+    cab: Fade,
+    modu: Fade,
+    delay: Fade,
+    delay2: Fade,
+    reverb: Fade,
+    eq: [Fade; EQ_SLOTS],
+    unit: [Fade; FX_SLOTS],
+}
+
+/// Indices into `Chain::knobs`.
+const K_DAMT: usize = 0;
+const K_DTONE: usize = 1;
+const K_DLVL: usize = 2;
+const K_TONE: usize = 3; // 5 amp tone knobs
+const K_MDEPTH: usize = 8;
+const K_MMIX: usize = 9;
+const K_D1: usize = 10; // mix, direct
+const K_D2: usize = 12;
+const K_RV: usize = 14;
+const KNOBS: usize = 16;
+/// a trail below this peak (≈ −100 dBFS) is over: the block stops running
+const TAIL_END: f32 = 1e-5;
 
 pub struct ChainHandles {
     pub cmds: rtrb::Producer<Cmd>,
@@ -108,9 +143,11 @@ impl Chain {
         let (in_g, out_g) = (db(params.get(P::InputGainDb)), db(params.get(P::OutGainDb)));
         let (master, amp_gain) = (params.get(P::AmpMaster), params.get(P::AmpGain));
         let faders = (params.get(P::GuitarLevel), params.get(P::DrumLevel), params.get(P::LoopLevel));
+        let pr = params.clone();
+        let params = &*pr;
         let chain = Chain {
             fs,
-            params,
+            params: pr.clone(),
             meters,
             cmds: cmd_rx,
             trash: trash_tx,
@@ -145,6 +182,30 @@ impl Chain {
             loop_fader: Smooth::new(faders.2, 20.0, fs),
             master: Smooth::new(master, 20.0, fs),
             amp_gain: Smooth::new(amp_gain, 20.0, fs),
+            fades: {
+                let f = |k: P| Fade::new(fs, params.on(k));
+                Fades {
+                    gate: f(P::GateOn),
+                    comp: f(P::CompOn),
+                    drive: f(P::DriveOn),
+                    cab: f(P::CabOn),
+                    modu: f(P::ModOn),
+                    delay: f(P::DelayOn),
+                    delay2: f(P::Delay2On),
+                    reverb: f(P::ReverbOn),
+                    eq: std::array::from_fn(|i| Fade::new(fs, params.get_i(Params::eq(i, EqKey::On)) >= 0.5)),
+                    unit: std::array::from_fn(|i| Fade::new(fs, params.get_i(Params::fx(i, EqKey::On)) >= 0.5)),
+                }
+            },
+            knobs: {
+                let at = [
+                    P::DriveAmt, P::DriveTone, P::DriveLevel, P::AmpBass, P::AmpMid, P::AmpTreble, P::AmpPresence,
+                    P::AmpResonance, P::ModDepth, P::ModMix, P::DelayMix, P::DelayDirect, P::Delay2Mix, P::Delay2Direct,
+                    P::ReverbMix, P::ReverbDirect,
+                ];
+                std::array::from_fn(|i| Smooth::new(params.get(at[i]), 20.0, fs))
+            },
+            ring: [false; 3],
             fade: 0.0,
             fade_step: 1.0 / (0.03 * fs),
         };
@@ -210,6 +271,7 @@ impl Chain {
     /// `input`: mono interface input (ignored when the DI player is the source).
     /// Outputs are overwritten. All three slices have the same length.
     pub fn process(&mut self, input: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+        let _ftz = NoDenormals::new();
         self.poll_cmds();
         let p = &*self.params;
         let use_di = p.on(P::Source) && !self.di.is_empty();
@@ -224,13 +286,14 @@ impl Chain {
         let dm = p.get(P::DriveModel) as i32;
         let (da, dt, dl) = (p.get(P::DriveAmt), p.get(P::DriveTone), p.get(P::DriveLevel));
         let voicing = p.get(P::AmpVoicing) as i32;
-        let (gain, bass, mid, treble) = (p.get(P::AmpGain), p.get(P::AmpBass), p.get(P::AmpMid), p.get(P::AmpTreble));
-        let (pres, res, master, sag) = (p.get(P::AmpPresence), p.get(P::AmpResonance), p.get(P::AmpMaster), p.get(P::AmpSag));
+        let (gain, master, sag) = (p.get(P::AmpGain), p.get(P::AmpMaster), p.get(P::AmpSag));
+        let tone = [p.get(P::AmpBass), p.get(P::AmpMid), p.get(P::AmpTreble), p.get(P::AmpPresence), p.get(P::AmpResonance)];
         let cab_on = p.on(P::CabOn);
         let cab = (p.get(P::CabIr) as usize).min(3);
         let comp_on = p.on(P::CompOn);
         let comp_pre = p.on(P::CompPre);
-        if comp_on {
+        let run_comp = self.fades.comp.live(comp_on);
+        if run_comp {
             self.comp.set(
                 p.get(P::CompThreshDb),
                 p.get(P::CompRatio),
@@ -242,8 +305,11 @@ impl Chain {
         }
         // EQ slots: on / pre flags as bit masks, coefficients refreshed only on change
         let (mut eq_pre, mut eq_post) = (0u8, 0u8);
+        let mut eq_on = [false; EQ_SLOTS];
         for (i, e) in self.eqs.iter_mut().enumerate() {
-            if p.get_i(Params::eq(i, EqKey::On)) < 0.5 {
+            eq_on[i] = p.get_i(Params::eq(i, EqKey::On)) >= 0.5;
+            // a slot switched off keeps running while it fades out
+            if !self.fades.eq[i].live(eq_on[i]) {
                 continue;
             }
             let v: [f32; 11] = std::array::from_fn(|k| p.get_i(Params::eq(i, EqKey::V(k))));
@@ -254,14 +320,16 @@ impl Chain {
                 eq_post |= 1 << i;
             }
         }
-        // effect units: kind and values per slot, 0 = off
+        // effect units: kind and values per slot, 0 = off (or faded out)
         let mut unit_kind = [0i32; FX_SLOTS];
+        let mut unit_on = [false; FX_SLOTS];
         let mut unit_pre = [false; FX_SLOTS];
         let mut unit_v = [[0f32; 10]; FX_SLOTS];
         for s in 0..FX_SLOTS {
-            if p.get_i(Params::fx(s, EqKey::On)) >= 0.5 {
+            unit_on[s] = p.get_i(Params::fx(s, EqKey::On)) >= 0.5;
+            unit_pre[s] = p.get_i(Params::fx(s, EqKey::Pre)) >= 0.5;
+            if self.fades.unit[s].live(unit_on[s]) {
                 unit_kind[s] = p.get_i(Params::fx(s, EqKey::Kind)) as i32;
-                unit_pre[s] = p.get_i(Params::fx(s, EqKey::Pre)) >= 0.5;
                 unit_v[s] = std::array::from_fn(|k| p.get_i(Params::fx(s, EqKey::V(k))));
             }
         }
@@ -277,11 +345,28 @@ impl Chain {
         let delay2_on = p.on(P::Delay2On);
         self.delay2.set(p.get(P::Delay2Type) as i32, p.get(P::Delay2HiCut));
         let d2 = (p.get(P::Delay2Ms), p.get(P::Delay2Feedback), p.get(P::Delay2Mix), p.get(P::Delay2Direct), p.get(P::Delay2ModRate), p.get(P::Delay2ModDepth));
+        let (rpre, rwet0, rdir0) = (p.get(P::ReverbPreMs), p.get(P::ReverbMix), p.get(P::ReverbDirect));
         let rev_on = p.on(P::ReverbOn);
-        if rev_on {
+        // delay / reverb keep running after they are switched off until their tail has died
+        let run_d1 = delay_on || self.ring[0] || self.fades.delay.v > 0.0;
+        let run_d2 = delay2_on || self.ring[1] || self.fades.delay2.v > 0.0;
+        let run_rv = rev_on || self.ring[2] || self.fades.reverb.v > 0.0;
+        let run_gate = self.fades.gate.live(gate_on);
+        let run_drive = self.fades.drive.live(drive_on);
+        let run_cab = self.fades.cab.live(cab_on);
+        let run_mod = self.fades.modu.live(mod_on);
+        // knob targets; a block that is not running jumps straight to them
+        let targets = [da, dt, dl, tone[0], tone[1], tone[2], tone[3], tone[4], md, mm, d1.2, d1.3, d2.2, d2.3, rwet0, rdir0];
+        let running = [run_drive, run_drive, run_drive, true, true, true, true, true, run_mod, run_mod, run_d1, run_d1, run_d2, run_d2, run_rv, run_rv];
+        for ((k, t), r) in self.knobs.iter_mut().zip(targets).zip(running) {
+            if !r {
+                k.v = t;
+            }
+        }
+        let (mut d1_peak, mut d2_peak, mut rv_peak) = (0f32, 0f32, 0f32);
+        if run_rv {
             self.reverb.set(p.get(P::ReverbType) as i32, p.get(P::ReverbTime), p.get(P::ReverbDensity), p.get(P::ReverbLowCut), p.get(P::ReverbHighCut));
         }
-        let (rpre, rwet, rdir) = (p.get(P::ReverbPreMs), p.get(P::ReverbMix), p.get(P::ReverbDirect));
         let lim_on = p.on(P::Limiter);
         let drums_on = p.on(P::DrumOn);
         if drums_on && !self.drums_were_on {
@@ -340,64 +425,113 @@ impl Chain {
             if let Some(t) = self.tuner.as_mut() {
                 let _ = t.push(x);
             }
-            if gate_on {
-                x = self.gate.tick(x, gate_t);
+            if run_gate {
+                self.fades.gate.next(gate_on);
+                x = self.fades.gate.mix(x, self.gate.tick(x, gate_t));
             }
             if auto_trim && !use_di {
                 x *= TRIM_MAKEUP;
             }
-            if comp_on && comp_pre {
-                x = self.comp.tick(x);
+            if run_comp && comp_pre {
+                self.fades.comp.next(comp_on);
+                x = self.fades.comp.mix(x, self.comp.tick(x));
             }
             for (i, e) in self.eqs.iter_mut().enumerate() {
                 if eq_pre & (1 << i) != 0 {
-                    x = e.tick(x);
+                    let f = &mut self.fades.eq[i];
+                    f.next(eq_on[i]);
+                    x = f.mix(x, e.tick(x));
                 }
             }
             for (s, u) in self.units.iter_mut().enumerate() {
                 if unit_kind[s] > 0 && unit_pre[s] {
-                    x = u.tick(x, unit_kind[s], &unit_v[s], midi);
+                    let f = &mut self.fades.unit[s];
+                    f.next(unit_on[s]);
+                    x = f.mix(x, u.tick(x, unit_kind[s], &unit_v[s], midi));
+                } else if unit_pre[s] {
+                    u.feed(x);
                 }
             }
-            if mod_on && mod_pre {
+            let (md, mm) = if run_mod { (self.knobs[K_MDEPTH].next(md), self.knobs[K_MMIX].next(mm)) } else { (md, mm) };
+            if run_mod && mod_pre {
                 // ahead of the mono amp: one side of the stereo modulation
-                x = self.modu.tick(x, mt, mr, md, mm).0;
+                self.fades.modu.next(mod_on);
+                x = self.fades.modu.mix(x, self.modu.tick(x, mt, mr, md, mm).0);
+            } else if !run_mod && mod_pre {
+                self.modu.feed(x);
             }
-            if drive_on {
-                x = self.drive.tick(x, dm, da, dt, dl);
+            if run_drive {
+                self.fades.drive.next(drive_on);
+                let [da, dt, dl] = [K_DAMT, K_DTONE, K_DLVL].map(|k| self.knobs[k].next(targets[k]));
+                x = self.fades.drive.mix(x, self.drive.tick(x, dm, da, dt, dl));
             }
+            let [bass, mid, treble, pres, res]: [f32; 5] = std::array::from_fn(|k| self.knobs[K_TONE + k].next(tone[k]));
             let ag = self.amp_gain.next(gain);
             let mg = self.master.next(master);
             x = self.amp.tick(x, voicing, ag, bass, mid, treble, pres, res, mg, sag);
-            if cab_on {
-                x = self.cabs[cab].tick(x);
+            if run_cab {
+                self.fades.cab.next(cab_on);
+                x = self.fades.cab.mix(x, self.cabs[cab].tick(x));
             }
             // after the amp the signal runs ~20 dB above the guitar level the compressor and
             // the envelope-driven units (touch wah, slow gear, humanizer) are calibrated for:
             // they work on it scaled down into that range and hand it back
-            if comp_on && !comp_pre {
-                x = self.comp.tick(x * POST_IN) * POST_OUT;
+            if run_comp && !comp_pre {
+                self.fades.comp.next(comp_on);
+                x = self.fades.comp.mix(x, self.comp.tick(x * POST_IN) * POST_OUT);
             }
             for (i, e) in self.eqs.iter_mut().enumerate() {
                 if eq_post & (1 << i) != 0 {
-                    x = e.tick(x);
+                    let f = &mut self.fades.eq[i];
+                    f.next(eq_on[i]);
+                    x = f.mix(x, e.tick(x));
                 }
             }
             for (s, u) in self.units.iter_mut().enumerate() {
                 if unit_kind[s] > 0 && !unit_pre[s] {
-                    x = u.tick(x * POST_IN, unit_kind[s], &unit_v[s], midi) * POST_OUT;
+                    let f = &mut self.fades.unit[s];
+                    f.next(unit_on[s]);
+                    x = f.mix(x, u.tick(x * POST_IN, unit_kind[s], &unit_v[s], midi) * POST_OUT);
+                } else if !unit_pre[s] {
+                    u.feed(x * POST_IN);
                 }
             }
             x = self.pc.mono(x, &pcv, midi);
-            let (mut l, mut r) = if mod_on && !mod_pre { self.modu.tick(x, mt, mr, md, mm) } else { (x, x) };
-            if delay_on {
-                (l, r) = self.delay.tick(l, r, d1.0, d1.1, d1.2, d1.3, d1.4, d1.5);
+            let (mut l, mut r) = if run_mod && !mod_pre {
+                let f = self.fades.modu.next(mod_on);
+                let (a, b) = self.modu.tick(x, mt, mr, md, mm);
+                (x + (a - x) * f, x + (b - x) * f)
+            } else {
+                if !run_mod && !mod_pre {
+                    self.modu.feed(x);
+                }
+                (x, x)
+            };
+            // delays and reverb: the input fades with the switch, the tail rings on (trails);
+            // DIRECT applies only while the block is on
+            if run_d1 {
+                let f = self.fades.delay.next(delay_on);
+                let (wet, dir) = (self.knobs[K_D1].next(d1.2), self.knobs[K_D1 + 1].next(d1.3));
+                let (a, b) = self.delay.tick(l * f, r * f, d1.0, d1.1, wet, 0.0, d1.4, d1.5);
+                d1_peak = d1_peak.max(a.abs()).max(b.abs());
+                let g = 1.0 + (dir - 1.0) * f;
+                (l, r) = (l * g + a, r * g + b);
             }
-            if delay2_on {
-                (l, r) = self.delay2.tick(l, r, d2.0, d2.1, d2.2, d2.3, d2.4, d2.5);
+            if run_d2 {
+                let f = self.fades.delay2.next(delay2_on);
+                let (wet, dir) = (self.knobs[K_D2].next(d2.2), self.knobs[K_D2 + 1].next(d2.3));
+                let (a, b) = self.delay2.tick(l * f, r * f, d2.0, d2.1, wet, 0.0, d2.4, d2.5);
+                d2_peak = d2_peak.max(a.abs()).max(b.abs());
+                let g = 1.0 + (dir - 1.0) * f;
+                (l, r) = (l * g + a, r * g + b);
             }
-            if rev_on {
-                (l, r) = self.reverb.tick(l, r, rpre, rwet, rdir);
+            if run_rv {
+                let f = self.fades.reverb.next(rev_on);
+                let (wet, dir) = (self.knobs[K_RV].next(rwet0), self.knobs[K_RV + 1].next(rdir0));
+                let (a, b) = self.reverb.tick(l * f, r * f, rpre, wet, 0.0);
+                rv_peak = rv_peak.max(a.abs()).max(b.abs());
+                let g = 1.0 + (dir - 1.0) * f;
+                (l, r) = (l * g + a, r * g + b);
             }
             (l, r) = self.pc.stereo(l, r, &pcv);
             // a feedback block that went non-finite would otherwise ring NaN/inf for ever:
@@ -455,6 +589,9 @@ impl Chain {
             out_peak = out_peak.max(l.abs()).max(r.abs());
             out_l[i] = l.clamp(-1.0, 1.0);
             out_r[i] = r.clamp(-1.0, 1.0);
+        }
+        for (ring, (on, pk)) in self.ring.iter_mut().zip([(delay_on, d1_peak), (delay2_on, d2_peak), (rev_on, rv_peak)]) {
+            *ring = on || pk > TAIL_END;
         }
         self.meters.loop_state.store(self.looper.state as u32, Ordering::Relaxed);
         self.meters.loop_pos.store(self.looper.pos as u32, Ordering::Relaxed);

@@ -7,7 +7,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use crate::filters::{flush, Biquad, DelayLine};
+use crate::filters::{flush, Biquad, DelayLine, Fade};
 use crate::fx::Verb;
 use crate::fxunit::{FxUnit, Voice};
 use crate::params::{Params, P};
@@ -124,6 +124,10 @@ pub struct PcFx {
     stop_d: f32,
     stop_env: f32,
     stop_silent: bool,
+    /// bypass crossfades of the harmonizer, rhythm and lo-fi
+    f_harm: Fade,
+    f_rhy: Fade,
+    f_lofi: Fade,
 }
 
 impl PcFx {
@@ -164,6 +168,9 @@ impl PcFx {
             stop_d: 0.0,
             stop_env: 1.0,
             stop_silent: false,
+            f_harm: Fade::new(fs, false),
+            f_rhy: Fade::new(fs, false),
+            f_lofi: Fade::new(fs, false),
         }
     }
 
@@ -197,9 +204,12 @@ impl PcFx {
     /// Mono part: the harmonizer, after the cab and before the modulation.
     #[inline]
     pub fn mono(&mut self, x: f32, v: &PcVals, midi: f32) -> f32 {
-        if v.harm {
-            self.harm.tick(x, 2, &v.harm_v, midi)
+        if self.f_harm.live(v.harm) {
+            self.f_harm.next(v.harm);
+            let y = self.harm.tick(x, 2, &v.harm_v, midi);
+            self.f_harm.mix(x, y)
         } else {
+            self.harm.feed(x);
             x
         }
     }
@@ -213,8 +223,10 @@ impl PcFx {
     #[inline]
     pub fn stereo(&mut self, mut l: f32, mut r: f32, v: &PcVals) -> (f32, f32) {
         let fs = self.fs;
-        if v.rhy {
-            (l, r) = self.rhythm(l, r, v);
+        if self.f_rhy.live(v.rhy) {
+            let f = self.f_rhy.next(v.rhy);
+            let (a, b) = self.rhythm(l, r, v);
+            (l, r) = (l + (a - l) * f, r + (b - r) * f);
         }
         if v.shim || self.shim_env > 1e-4 {
             // the tail keeps ringing after the switch, like a pedal with trails
@@ -235,8 +247,15 @@ impl PcFx {
         } else {
             self.frz_dl.push(0.5 * (l + r));
         }
-        if v.lofi {
-            (l, r) = self.lofi(l, r, v);
+        if self.f_lofi.live(v.lofi) {
+            let f = self.f_lofi.next(v.lofi);
+            let (a, b) = self.lofi(l, r, v);
+            (l, r) = (l + (a - l) * f, r + (b - r) * f);
+        } else {
+            // keep the wow lines and the sample-and-hold current for the next switch-on
+            self.wow_dl.0.push(l);
+            self.wow_dl.1.push(r);
+            self.hold = (l, r);
         }
         self.tape_stop(l, r, v)
     }
