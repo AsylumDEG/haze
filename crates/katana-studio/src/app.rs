@@ -1715,17 +1715,41 @@ impl App {
         if self.engine.is_none() {
             return self.toast("Switch to the PC engine first", true);
         }
-        if crate::t3k::client_id().is_none() {
-            return self.toast("TONE3000 is not set up in this build (HAZE_T3K_CLIENT_ID, see README)", true);
-        }
         // from the window's Amps tab: an amp capture; anywhere else: a cabinet IR pack
         let ui = self.ui();
         self.t3k_kind = if ui.get_show_ir_lib() && ui.get_ir_lib_tab() == 1 { crate::t3k::Kind::Nam } else { crate::t3k::Kind::Ir };
+        // no key yet: ask for it, the pick goes on once it is saved
+        if crate::t3k::client_id(self.lib.root()).is_none() {
+            return self.t3k_key_request();
+        }
         if !self.pr.t3k_seen {
             ui.set_show_t3k(true);
             return;
         }
         self.t3k_continue();
+    }
+
+    /// The key dialog, filled with the stored key (if any).
+    fn t3k_key_request(&mut self) {
+        let ui = self.ui();
+        ui.set_t3k_key(s(crate::t3k::client_id(self.lib.root()).unwrap_or_default()));
+        ui.set_t3k_key_error(SharedString::new());
+        ui.set_show_t3k_key(true);
+    }
+
+    /// Key typed into the dialog: stored in the library, then the pick that asked for it goes on.
+    fn t3k_key_saved(&mut self, key: &str) {
+        let ui = self.ui();
+        match crate::t3k::save_key(self.lib.root(), key) {
+            Ok(_) => {
+                ui.set_show_t3k_key(false);
+                self.toast("TONE3000 key saved", false);
+                if self.engine.is_some() {
+                    self.t3k_pick();
+                }
+            }
+            Err(e) => ui.set_t3k_key_error(s(e)),
+        }
     }
 
     /// Runs the whole pick on its own thread (browser, loopback wait, downloads); the UI hears
@@ -1735,7 +1759,7 @@ impl App {
             self.pr.t3k_seen = true;
             self.save_practice_soon();
         }
-        let Some(id) = crate::t3k::client_id() else { return };
+        let Some(id) = crate::t3k::client_id(self.lib.root()) else { return };
         let kind = self.t3k_kind;
         let dir = match kind {
             crate::t3k::Kind::Ir => crate::irlib::dir(self.lib.root()),
@@ -3251,6 +3275,8 @@ fn bind(ui: &MainWindow) {
     ui.on_ir_step(|d| with_app(|a| a.ir_step(d)));
     ui.on_t3k_pick(|| with_app(|a| a.t3k_pick()));
     ui.on_t3k_continue(|| with_app(|a| a.t3k_continue()));
+    ui.on_t3k_key_request(|| with_app(|a| a.t3k_key_request()));
+    ui.on_t3k_key_saved(|k| with_app(|a| a.t3k_key_saved(&k)));
     ui.on_ir_library(|| with_app(|a| a.ir_library()));
     ui.on_ir_lib_play(|p, i| with_app(|a| a.ir_lib_play(p, i)));
     ui.on_ir_lib_fav(|p, i| with_app(|a| a.ir_lib_fav(p, i)));

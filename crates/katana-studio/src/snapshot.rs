@@ -105,6 +105,9 @@ pub fn render(lib: katana_core::Library, out: &str, tab: i32, hover: Option<(f32
         ui.set_ir_lib_tab(if v == "2" { 1 } else { 0 });
         ui.invoke_ir_library();
     }
+    if std::env::var_os("HAZE_T3K_KEY").is_some() {
+        ui.invoke_t3k_key_request();
+    }
     if std::env::var_os("HAZE_KEYS").is_some() {
         ui.set_show_keys(true);
     }

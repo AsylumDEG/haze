@@ -48,11 +48,42 @@ impl Kind {
     }
 }
 
-pub fn client_id() -> Option<String> {
+/// Where a key typed into the app is kept: `<library>/tone3000.conf`, `client_id=…`.
+pub fn key_file(root: &Path) -> PathBuf {
+    root.join("tone3000.conf")
+}
+
+/// The publishable key: `HAZE_T3K_CLIENT_ID` at run time, then at build time, then the one
+/// typed into the app.
+pub fn client_id(root: &Path) -> Option<String> {
     std::env::var("HAZE_T3K_CLIENT_ID")
         .ok()
         .or_else(|| option_env!("HAZE_T3K_CLIENT_ID").map(String::from))
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::fs::read_to_string(key_file(root))
+                .ok()?
+                .lines()
+                .find_map(|l| l.strip_prefix("client_id=").map(|v| v.trim().to_string()))
+                .filter(|s| !s.is_empty())
+        })
+}
+
+/// Check and store a key typed into the app. The publishable key is meant for client apps;
+/// a secret key (`t3k_cs_…`) is refused, it must never sit on a user's disk.
+pub fn save_key(root: &Path, key: &str) -> Result<String, String> {
+    let k = key.trim().trim_matches(|c| c == '"' || c == '\'');
+    if k.is_empty() {
+        return Err("empty key".into());
+    }
+    if k.starts_with("t3k_cs_") {
+        return Err("that is a secret key: paste the publishable key (client ID) instead".into());
+    }
+    if k.len() > 200 || k.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("that does not look like a TONE3000 key".into());
+    }
+    std::fs::write(key_file(root), format!("client_id={k}\n")).map_err(|e| e.to_string())?;
+    Ok(k.to_string())
 }
 
 /// What one pick brought into the library.
@@ -463,6 +494,19 @@ mod tests {
     fn api_reachable() {
         let e = get_json(&agent(), &format!("{API}/user"), "invalid").unwrap_err();
         assert!(e.starts_with("HTTP 401"), "{e}");
+    }
+
+    #[test]
+    fn key_file_roundtrip() {
+        let d = std::env::temp_dir().join(format!("haze-t3k-key-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(save_key(&d, "t3k_cs_secret").unwrap_err().contains("secret"));
+        assert!(save_key(&d, "two words").is_err());
+        assert_eq!(save_key(&d, "  \"pk_abc123\" ").unwrap(), "pk_abc123");
+        if std::env::var_os("HAZE_T3K_CLIENT_ID").is_none() && option_env!("HAZE_T3K_CLIENT_ID").is_none() {
+            assert_eq!(client_id(&d).as_deref(), Some("pk_abc123"));
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

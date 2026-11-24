@@ -33,6 +33,7 @@ const VIEWS: &[(&str, &[&str], &[(&str, &str)])] = &[
     ("practice-amp", &[], &[("HAZE_PAGE", "6")]),
     ("ir-library", &[], &[("HAZE_IR_LIB", "1")]),
     ("ir-library-amps", &[], &[("HAZE_IR_LIB", "2")]),
+    ("t3k-key", &[], &[("HAZE_T3K_KEY", "1")]),
 ];
 
 const MAX_BAD: f64 = 0.002;
@@ -143,7 +144,7 @@ pub fn run(dir: &Path, update: bool) -> bool {
         let shot = tmp.join(format!("{name}.png"));
         let mut c = Command::new(&exe);
         c.arg("--png").arg(&shot).args(*args).env("KATANA_STUDIO_LIBRARY", &lib);
-        for k in ["HAZE_FAKE_AMP", "HAZE_PAGE", "HAZE_PICKER", "HAZE_LIVE", "HAZE_PC_MODE", "HAZE_SCALE", "HAZE_ADD", "HAZE_SKIN", "HAZE_FAKE_TUNER", "HAZE_FAKE_PRACTICE", "HAZE_PRACTICE"] {
+        for k in ["HAZE_FAKE_AMP", "HAZE_PAGE", "HAZE_PICKER", "HAZE_LIVE", "HAZE_PC_MODE", "HAZE_SCALE", "HAZE_ADD", "HAZE_SKIN", "HAZE_FAKE_TUNER", "HAZE_FAKE_PRACTICE", "HAZE_PRACTICE", "HAZE_IR_LIB", "HAZE_T3K_KEY", "HAZE_T3K_CLIENT_ID"] {
             c.env_remove(k);
         }
         c.envs(env.iter().copied());

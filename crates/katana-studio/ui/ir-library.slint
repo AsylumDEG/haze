@@ -68,6 +68,8 @@ export component IrLibrary inherits Modal {
     callback trash(int);
     callback open-url(int);
     callback t3k();
+    // change the TONE3000 key
+    callback key();
     // two-click trash: the first click arms the pack's key, the second moves it
     property <int> armed: -1;
     card-w: min(780px, root.width - 64px);
@@ -258,6 +260,11 @@ export component IrLibrary inherits Modal {
                 overflow: elide;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
+            }
+            Link {
+                text: "TONE3000 key";
+                font-size: 11px;
+                clicked => { root.key(); }
             }
             Text {
                 text: "Powered by TONE3000";

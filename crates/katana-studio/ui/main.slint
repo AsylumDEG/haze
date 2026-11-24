@@ -25,7 +25,7 @@ import { NeckDot } from "neck.slint";
 import { NeckPage } from "page-neck.slint";
 import { PcFxPage, PcCard, PcCtl } from "page-pcfx.slint";
 import { Picker } from "picker.slint";
-import { SlotPicker, ConfirmWrite, ImportDialog, AddToSetlist, TagsDialog, KeysDialog, T3kSplash } from "dialogs.slint";
+import { SlotPicker, ConfirmWrite, ImportDialog, AddToSetlist, TagsDialog, KeysDialog, T3kSplash, T3kKeyDialog } from "dialogs.slint";
 import { LiveView } from "live.slint";
 import { IrLibrary, IrRow } from "ir-library.slint";
 import { EmptyState } from "art.slint";
@@ -285,6 +285,12 @@ export component MainWindow inherits Window {
     callback t3k-pick();
     callback t3k-continue();
     in-out property <bool> show-t3k;
+    // TONE3000 publishable key, typed once (stored in <library>/tone3000.conf)
+    in-out property <bool> show-t3k-key;
+    in property <string> t3k-key;
+    in property <string> t3k-key-error;
+    callback t3k-key-request();
+    callback t3k-key-saved(string);
     // IR library window (Ctrl+I; the Practice page has a button for it)
     callback ir-library();
     in-out property <bool> show-ir-lib;
@@ -1621,6 +1627,14 @@ export component MainWindow inherits Window {
         trash(p) => { ir-lib-trash(p); }
         open-url(p) => { ir-lib-open(p); }
         t3k => { t3k-pick(); }
+        key => { t3k-key-request(); }
+    }
+
+    if show-t3k-key: T3kKeyDialog {
+        key: t3k-key;
+        error: t3k-key-error;
+        dismissed => { show-t3k-key = false; }
+        saved(k) => { t3k-key-saved(k); }
     }
 
     if show-t3k: T3kSplash {

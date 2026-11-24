@@ -247,8 +247,8 @@ fn main() {
         }
         Some("tone3000") => {
             // the same pick as the GUI's TONE3000 button, without the GUI
-            let Some(id) = t3k::client_id() else {
-                eprintln!("brak HAZE_T3K_CLIENT_ID (klucz publiczny z tone3000.com/settings)");
+            let Some(id) = t3k::client_id(lib.root()) else {
+                eprintln!("brak klucza TONE3000: wpisz go w aplikacji (przycisk TONE3000) albo ustaw HAZE_T3K_CLIENT_ID");
                 std::process::exit(2);
             };
             // `haze tone3000 --amp`: a NAM amp capture instead of an IR pack
