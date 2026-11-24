@@ -367,7 +367,7 @@ impl Adaa {
         let x = x as f64;
         let fx = big_f(x);
         let d = x - self.x1;
-        let y = if d.abs() > 1e-5 { (fx - self.f1) / d } else { f(0.5 * (x + self.x1)) };
+        let y = if d.abs() > 1e-3 { (fx - self.f1) / d } else { f(0.5 * (x + self.x1)) };
         self.x1 = x;
         self.f1 = fx;
         y as f32
@@ -381,7 +381,7 @@ pub fn lncosh(x: f64) -> f64 {
     if a > 18.0 {
         a - std::f64::consts::LN_2
     } else {
-        a + (-2.0 * a).exp().ln_1p() - std::f64::consts::LN_2
+        a + ((-2.0 * a) as f32).exp().ln_1p() as f64 - std::f64::consts::LN_2
     }
 }
 

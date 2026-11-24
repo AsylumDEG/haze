@@ -284,12 +284,14 @@ fn comp() {
 }
 
 fn pitch() {
-    println!("\n## pitch shifter +7 st on 440 Hz: energy off the target harmonics, dB");
-    let mut u = FxUnit::new(FS);
-    let v = [7.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    let y: Vec<f32> = sine(440.0, 0.3, 48000 + N).iter().map(|x| u.tick(*x, 2, &v, -1.0)).skip(48000).collect();
-    let f = 440.0 * 2f32.powf(7.0 / 12.0);
-    println!("pitch +7     {:6.1}", inharmonic_db(&y, f, 6.0));
+    println!("\n## pitch shifter +7 st: energy off the target harmonics, dB");
+    for (name, midi, f0) in [("no note", -1.0, 440.0), ("note known", 69.0, 440.0), ("note known", 45.0, 110.0), ("note known", 76.0, 659.26)] {
+        let mut u = FxUnit::new(FS);
+        let v = [7.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let y: Vec<f32> = sine(f0, 0.3, 48000 + N).iter().map(|x| u.tick(*x, 2, &v, midi)).skip(48000).collect();
+        let f = f0 * 2f32.powf(7.0 / 12.0);
+        println!("pitch +7 {f0:6.1} Hz {name:<11} {:6.1}", inharmonic_db(&y, f, 6.0));
+    }
 }
 
 fn stereo() {
@@ -351,4 +353,57 @@ fn audit() {
     pitch();
     stereo();
     cpu();
+}
+
+/// Render time of 5 s of the chain, best of 9 (the machine is shared: the minimum is the
+/// cost, the rest is other work). `HAZE_BENCH=rig` = a typical high-gain rig, else every
+/// block on (the README's `realtime_factor` set).
+#[test]
+#[ignore]
+fn cpu_bench() {
+    let rig = std::env::var("HAZE_BENCH").map(|v| v == "rig").unwrap_or(false);
+    let p = clean_params();
+    if rig {
+        for (k, v) in [(P::DriveOn, 1.0), (P::AmpVoicing, 5.0), (P::AmpGain, 0.8), (P::CabOn, 1.0), (P::ModOn, 1.0), (P::DelayOn, 1.0), (P::ReverbOn, 1.0), (P::GateOn, 1.0)] {
+            p.set(k, v);
+        }
+    } else {
+        for (k, v) in [
+            (P::DriveOn, 1.0), (P::CabOn, 1.0), (P::CompOn, 1.0), (P::Delay2On, 1.0), (P::Delay2Type, 6.0), (P::ModOn, 1.0),
+            (P::DelayOn, 1.0), (P::ReverbOn, 1.0), (P::Limiter, 1.0), (P::AmpVoicing, 5.0), (P::AmpGain, 0.8), (P::GateOn, 1.0),
+        ] {
+            p.set(k, v);
+        }
+        for slot in 0..haze_dsp::params::EQ_SLOTS {
+            p.set_i(Params::eq(slot, EqKey::On), 1.0);
+            p.set_i(Params::eq(slot, EqKey::Pre), (slot % 2) as f32);
+            p.set_i(Params::eq(slot, EqKey::Kind), (slot == 2) as i32 as f32);
+            p.set_i(Params::eq(slot, EqKey::V(0)), 80.0);
+            p.set_i(Params::eq(slot, EqKey::V(4)), 4.0);
+            p.set_i(Params::eq(slot, EqKey::V(9)), 8000.0);
+        }
+        for slot in 0..haze_dsp::params::FX_SLOTS {
+            p.set_i(Params::fx(slot, EqKey::On), 1.0);
+            p.set_i(Params::fx(slot, EqKey::Pre), (slot % 2) as f32);
+            p.set_i(Params::fx(slot, EqKey::Kind), 2.0);
+            for (k, v) in [7.0, 0.8, -12.0, 0.6, 1.0, 0.5, 20.0, 1.0, 0.0, 0.0].into_iter().enumerate() {
+                p.set_i(Params::fx(slot, EqKey::V(k)), v);
+            }
+        }
+        p.set(P::PitchMidi, 57.0);
+        for k in [P::PcHarmOn, P::PcRhyOn, P::PcShimOn, P::PcFrzOn, P::PcLofiOn] {
+            p.set(k, 1.0);
+        }
+        p.set(P::PcHarmV2, -3.0);
+    }
+    let riff = haze_dsp::di::builtin_riff(FS);
+    let x: Vec<f32> = riff.iter().cycle().take(5 * 48000).copied().collect();
+    let mut best = f64::MAX;
+    for _ in 0..9 {
+        let mut c = chain(&p);
+        let t = std::time::Instant::now();
+        let _ = run(&mut c, &x, |_| {});
+        best = best.min(t.elapsed().as_secs_f64());
+    }
+    println!("{}: {:.2} % of one core (best of 9, 5 s rendered)", if rig { "rig" } else { "everything on" }, best / 5.0 * 100.0);
 }

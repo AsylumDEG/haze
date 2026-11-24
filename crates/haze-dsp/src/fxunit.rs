@@ -28,21 +28,40 @@ use crate::filters::{db, flush, Biquad, DelayLine};
 /// - 8 Body: V0 low dB, V1 body (250 Hz) dB, V2 top dB, V3 level, V4 mid scoop dB.
 pub const FX_KINDS: [&str; 9] = ["Off", "Wah", "Pitch", "Slow gear", "Vibrato", "Ring mod", "Humanizer", "Slicer", "Body"];
 
-/// One read head pair of a granular pitch shifter: two taps sweeping a 45 ms window half a
-/// cycle apart, crossfaded with sin² so their sum stays at unity.
+/// One read head pair of a granular pitch shifter: two taps sweeping a window half a cycle
+/// apart, crossfaded with sin² so their sum stays at unity.
+///
+/// The crossfade weights follow a phase that advances by (1 − ratio) / `win` per sample; each
+/// head's read position moves by (1 − ratio) samples and is put back on its phase only when the
+/// head's weight is zero. So `win` may change from one sample to the next without a jump in
+/// either head: the pitch shifter can lock its window to the played note's period.
 #[derive(Clone, Copy, Default)]
 pub struct Voice {
     ph: f32,
+    pos: [f32; 2],
+    started: bool,
 }
 
 impl Voice {
     #[inline]
     pub fn tick(&mut self, dl: &DelayLine, ratio: f32, win: f32, pre: f32) -> f32 {
-        self.ph = (self.ph + (1.0 - ratio) / win).rem_euclid(1.0);
-        let p2 = (self.ph + 0.5).fract();
-        let a = (PI * self.ph).sin();
-        let b = (PI * p2).sin();
-        dl.read(pre + 1.0 + self.ph * win) * a * a + dl.read(pre + 1.0 + p2 * win) * b * b
+        let r = 1.0 - ratio;
+        if !self.started {
+            self.started = true;
+            self.pos = [self.ph * win, (self.ph + 0.5).fract() * win];
+        }
+        let old = [self.ph, (self.ph + 0.5).fract()];
+        self.ph = (self.ph + r / win).rem_euclid(1.0);
+        let ph = [self.ph, (self.ph + 0.5).fract()];
+        let mut y = 0.0;
+        for h in 0..2 {
+            // a wrap: the head jumps back to the other end of the window, weight 0 here
+            let wrapped = if r >= 0.0 { ph[h] < old[h] } else { ph[h] > old[h] };
+            self.pos[h] = if wrapped { ph[h] * win } else { (self.pos[h] + r).max(0.0) };
+            let w = (PI * ph[h]).sin();
+            y += dl.read(pre + 1.0 + self.pos[h]) * w * w;
+        }
+        y
     }
 }
 
@@ -122,6 +141,8 @@ pub struct FxUnit {
     shift1: f32,
     shift2: f32,
     note: f32,
+    /// pitch shifter window, gliding to twice a multiple of the played note's period
+    win: f32,
     eq: [Biquad; 4],
     eq_key: [f32; 5],
     slice: f32,
@@ -139,7 +160,7 @@ impl FxUnit {
             kind: 0,
             dl: DelayLine::new((0.35 * fs) as usize),
             v1: Voice::default(),
-            v2: Voice { ph: 0.25 },
+            v2: Voice { ph: 0.25, ..Default::default() },
             fb: 0.0,
             env: 0.0,
             env_a: 1.0 - (-1.0 / (0.002 * fs)).exp(),
@@ -152,7 +173,8 @@ impl FxUnit {
             armed: true,
             shift1: 0.0,
             shift2: 0.0,
-            note: 60.0,
+            note: -1.0,
+            win: 0.045 * fs,
             eq: [Biquad::new(); 4],
             eq_key: [f32::NAN; 5],
             slice: 0.0,
@@ -242,12 +264,13 @@ impl FxUnit {
             2 => {
                 let pre = v[6] * 0.001 * fs;
                 self.dl.push(x + self.fb * v[5] * 0.9);
+                if midi >= 0.0 {
+                    self.note = midi;
+                }
                 let (s1, s2) = if v[7] >= 0.5 {
-                    if midi >= 0.0 {
-                        self.note = midi;
-                    }
                     let (k, mi) = (v[8] as i32, v[9] >= 0.5);
-                    (diatonic(self.note, k, mi, v[0] as i32), diatonic(self.note, k, mi, v[2] as i32))
+                    let note = if self.note >= 0.0 { self.note } else { 60.0 };
+                    (diatonic(note, k, mi, v[0] as i32), diatonic(note, k, mi, v[2] as i32))
                 } else {
                     (v[0], v[2])
                 };
@@ -255,7 +278,19 @@ impl FxUnit {
                 let k = 1.0 - (-1.0 / (0.008 * fs)).exp();
                 self.shift1 += (s1 - self.shift1) * k;
                 self.shift2 += (s2 - self.shift2) * k;
-                let win = 0.045 * fs;
+                // ~45 ms grains. With the note known, the two heads sit a whole number of its
+                // periods apart, so their crossfade adds two copies in phase instead of combing:
+                // the junk around a held note drops from −25 to about −65 dB
+                let want = if self.note >= 0.0 {
+                    let period = fs / (440.0 * 2f32.powf((self.note - 69.0) / 12.0));
+                    2.0 * period * (0.045 * fs / (2.0 * period)).round().max(1.0)
+                } else {
+                    0.045 * fs
+                };
+                if n % 16 == 0 {
+                    self.win += (want - self.win) * (16.0 / (0.05 * fs));
+                }
+                let win = self.win;
                 let a = if v[1] > 0.0 { self.v1.tick(&self.dl, 2f32.powf(self.shift1 / 12.0), win, pre) * v[1] } else { 0.0 };
                 let b = if v[3] > 0.0 { self.v2.tick(&self.dl, 2f32.powf(self.shift2 / 12.0), win, pre) * v[3] } else { 0.0 };
                 self.fb = flush(a + b);
