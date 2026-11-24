@@ -20,6 +20,10 @@ const KIT_P: [P; 6] = [P::DrumKickLv, P::DrumSnareLv, P::DrumHatLv, P::DrumCymLv
 /// fader position of 0 dB
 pub const UNITY: i32 = 71;
 pub const USER_SLOTS: usize = 4;
+/// Practice page tabs: Drums, Looper, Trainer, Mixer, Sound.
+pub const TABS: i32 = 5;
+/// The Mixer tab, the only one with meters.
+pub const TAB_MIXER: i32 = 3;
 
 fn ch_param(i: usize) -> P {
     match i {
@@ -82,6 +86,8 @@ pub struct PracticeCfg {
     pub ir: String,
     /// the TONE3000 intro was shown once (the terms ask for it before the first sign-in)
     pub t3k_seen: bool,
+    /// Practice page tab: 0 Drums, 1 Looper, 2 Trainer, 3 Mixer, 4 Sound
+    pub tab: i32,
 }
 
 impl Default for PracticeCfg {
@@ -110,6 +116,7 @@ impl Default for PracticeCfg {
             ulen: [16; USER_SLOTS],
             ir: String::new(),
             t3k_seen: false,
+            tab: 0,
         }
     }
 }
@@ -141,6 +148,7 @@ impl PracticeCfg {
                 ("fills", Some(n)) => c.fills = n.clamp(0, 3),
                 ("slot", Some(n)) => c.slot = n.clamp(0, USER_SLOTS as i32 - 1) as usize,
                 ("t3k", Some(n)) => c.t3k_seen = n != 0,
+                ("tab", Some(n)) => c.tab = n.clamp(0, TABS - 1),
                 ("ir", _) => c.ir = v.trim().to_string(),
                 ("mix", _) => list::<i32>(v).take(CHANNELS).enumerate().for_each(|(i, x)| c.mix[i] = x.clamp(0, 100)),
                 ("mute", _) => list::<i32>(v).take(CHANNELS).enumerate().for_each(|(i, x)| c.mute[i] = x != 0),
@@ -181,6 +189,7 @@ impl PracticeCfg {
         for (u, rows) in self.users.iter().enumerate() {
             txt += &format!("u{u}={}\n", join(&mut rows.iter().map(|r| format!("{r:08x}"))));
         }
+        txt += &format!("tab={}\n", self.tab);
         let _ = std::fs::write(root.join("practice.conf"), txt);
     }
 
@@ -278,6 +287,7 @@ impl PracticeCfg {
         ui.set_kit_swing(self.swing);
         ui.set_kit_human(self.human);
         ui.set_kit_fills(self.fills);
+        ui.set_practice_tab(self.tab);
     }
 }
 
@@ -330,11 +340,20 @@ impl PracticeUi {
     }
 
     /// Mixer meters at 30 Hz: instant rise, ~300 ms fall, writes only when a bar moves. The
-    /// peaks are always taken (so they do not pile up), drawn only while the page shows.
+    /// peaks are always taken (so they do not pile up), drawn only while the Mixer tab shows.
     pub fn meters(&mut self, m: &Meters, visible: bool) {
         let peaks = [Meters::take_peak(&m.gtr_peak), Meters::take_peak(&m.loop_peak), Meters::take_peak(&m.drum_peak)];
         if !visible {
-            self.shown = [0.0; 3];
+            // drop the bars once, so a tab shown later does not start from stale peaks
+            for i in 0..3 {
+                if self.shown[i] != 0.0 {
+                    self.shown[i] = 0.0;
+                    if let Some(mut row) = self.bus.row_data(i) {
+                        row.peak = 0.0;
+                        self.bus.set_row_data(i, row);
+                    }
+                }
+            }
             return;
         }
         for (i, p) in peaks.into_iter().enumerate() {
@@ -378,6 +397,7 @@ mod tests {
         c.tune = -3;
         c.fills = 0;
         c.ulen[2] = 12;
+        c.tab = 3;
         c.cell(0, 5, -1);
         c.cell(0, 5, -1);
         assert_eq!(dp::row_cell(c.users[2][0], 5), 3, "rest → normal → accent");

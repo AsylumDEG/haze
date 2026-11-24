@@ -31,6 +31,10 @@ const VIEWS: &[(&str, &[&str], &[(&str, &str)])] = &[
     ("pcfx", &[], &[("HAZE_PC_MODE", "1"), ("HAZE_PAGE", "5")]),
     ("practice", &[], &[("HAZE_PC_MODE", "1"), ("HAZE_PAGE", "6"), ("HAZE_FAKE_PRACTICE", "1")]),
     ("practice-amp", &[], &[("HAZE_PAGE", "6")]),
+    ("practice-looper", &[], &[("HAZE_PC_MODE", "1"), ("HAZE_PAGE", "6"), ("HAZE_FAKE_PRACTICE", "1"), ("HAZE_PRACTICE_TAB", "1")]),
+    ("practice-trainer", &[], &[("HAZE_PC_MODE", "1"), ("HAZE_PAGE", "6"), ("HAZE_FAKE_PRACTICE", "1"), ("HAZE_PRACTICE_TAB", "2")]),
+    ("practice-mixer", &[], &[("HAZE_PC_MODE", "1"), ("HAZE_PAGE", "6"), ("HAZE_FAKE_PRACTICE", "1"), ("HAZE_PRACTICE_TAB", "3")]),
+    ("practice-sound", &[], &[("HAZE_PC_MODE", "1"), ("HAZE_PAGE", "6"), ("HAZE_FAKE_PRACTICE", "1"), ("HAZE_PRACTICE_TAB", "4")]),
 ];
 
 const MAX_BAD: f64 = 0.002;
@@ -105,7 +109,7 @@ pub fn run(dir: &Path, update: bool) -> bool {
         let shot = tmp.join(format!("{name}.png"));
         let mut c = Command::new(&exe);
         c.arg("--png").arg(&shot).args(*args).env("KATANA_STUDIO_LIBRARY", &lib);
-        for k in ["HAZE_FAKE_AMP", "HAZE_PAGE", "HAZE_PICKER", "HAZE_LIVE", "HAZE_PC_MODE", "HAZE_SCALE", "HAZE_ADD", "HAZE_SKIN", "HAZE_FAKE_TUNER", "HAZE_FAKE_PRACTICE", "HAZE_PRACTICE"] {
+        for k in ["HAZE_FAKE_AMP", "HAZE_PAGE", "HAZE_PICKER", "HAZE_LIVE", "HAZE_PC_MODE", "HAZE_SCALE", "HAZE_ADD", "HAZE_SKIN", "HAZE_FAKE_TUNER", "HAZE_FAKE_PRACTICE", "HAZE_PRACTICE", "HAZE_PRACTICE_TAB"] {
             c.env_remove(k);
         }
         c.envs(env.iter().copied());
