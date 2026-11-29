@@ -3,8 +3,8 @@
 // from the tuner on the PC engine; the scale view works without it.
 import { T } from "theme.slint";
 import { Pick } from "parts.slint";
-import { Seg, Step, Group } from "page-tuner.slint";
-import { Neck, NeckDot } from "neck.slint";
+import { Group } from "page-tuner.slint";
+import { Neck, NeckDot, NeckNote } from "neck.slint";
 
 export component NeckPage inherits VerticalLayout {
     /// the PC engine runs and listens to the guitar input
@@ -21,17 +21,25 @@ export component NeckPage inherits VerticalLayout {
     in property <[NeckDot]> neck-live;
     /// pitch class of the key, 0 = C
     in property <int> neck-key;
-    in property <string> neck-scale;
+    /// every scale to pick from, the chosen one, and its notes
+    in property <[string]> neck-scales;
+    in property <int> scale-index;
+    in property <[NeckNote]> neck-notes;
+    /// pitch class of the note being played, -1 none
+    in property <int> live-pc: -1;
     callback tuning-request();
     callback key-picked(int);
-    /// -1 previous scale, +1 next
-    callback scale-step(int);
+    callback scale-picked(int);
+
+    /// what the dots say: 0 note names, 1 intervals, 2 nothing
+    property <int> label-mode: 0;
 
     property <bool> in-tune: active && abs(cents) < 2;
     property <color> lit: !active ? T.text-off : in-tune ? T.led-green : abs(cents) < 10 ? T.led-yellow : T.led-red;
 
     padding-top: 6px;
-    spacing: 16px;
+    spacing: 14px;
+    max-width: 100000px;
 
     // ---------------------------------------------------------------- header
     HorizontalLayout {
@@ -48,26 +56,117 @@ export component NeckPage inherits VerticalLayout {
                 font-weight: 700;
             }
             Text {
-                text: "Pick a key and a scale; a note you play lights up where it sits.";
+                text: "Choose a key and a scale to see where to play it. Play a note and it lights up on the neck.";
                 color: T.text-2;
-                font-size: 12.5px;
+                font-size: 13px;
             }
         }
         Rectangle { horizontal-stretch: 1; }
         VerticalLayout {
             alignment: center;
+            Text {
+                text: "TUNING";
+                color: T.text-3;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.8px;
+                horizontal-alignment: right;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
             Pick {
                 text: tuning-name;
+                height: T.h-md;
                 clicked => { tuning-request(); }
             }
         }
     }
 
-    // ---------------------------------------------------------------- board
+    // ---------------------------------------------------------------- what to show: key + scale
+    Rectangle {
+        border-radius: T.r-card;
+        background: T.panel;
+        border-width: 1px;
+        border-color: T.line;
+        VerticalLayout {
+            padding: 16px;
+            padding-left: 22px;
+            padding-right: 22px;
+            spacing: 12px;
+            HorizontalLayout {
+                height: 38px;
+                spacing: 14px;
+                Text {
+                    width: 52px;
+                    text: "KEY";
+                    color: T.text-3;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.8px;
+                    vertical-alignment: center;
+                }
+                // a wide, even row of the twelve notes
+                Rectangle {
+                    horizontal-stretch: 1;
+                    max-width: 12 * 56px + 8px;
+                    border-radius: T.r;
+                    background: T.well;
+                    border-width: 1px;
+                    border-color: T.line;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        for k[i] in ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]: Rectangle {
+                            horizontal-stretch: 1;
+                            Pick {
+                                segment: true;
+                                width: parent.width;
+                                height: parent.height;
+                                text: k;
+                                active: neck-key == i;
+                                clicked => { key-picked(i); }
+                            }
+                        }
+                    }
+                }
+                Rectangle { horizontal-stretch: 0.01; }
+            }
+            HorizontalLayout {
+                height: 34px;
+                spacing: 14px;
+                Text {
+                    width: 52px;
+                    text: "SCALE";
+                    color: T.text-3;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.8px;
+                    vertical-alignment: center;
+                }
+                Flickable {
+                    horizontal-stretch: 1;
+                    content-width: chips.preferred-width;
+                    interactive: chips.preferred-width > self.width;
+                    chips := HorizontalLayout {
+                        spacing: 6px;
+                        for sc[i] in neck-scales: Pick {
+                            height: 32px;
+                            text: sc;
+                            active: i == scale-index;
+                            clicked => { scale-picked(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- the neck
     Rectangle {
         vertical-stretch: 1;
         border-radius: T.r-card;
-        background: @radial-gradient(circle, #1C1E23 0%, #131418 75%);
+        background: T.panel;
         border-width: 1px;
         border-color: T.line;
         clip: true;
@@ -77,52 +176,60 @@ export component NeckPage inherits VerticalLayout {
             padding-left: 22px;
             padding-right: 22px;
             spacing: 14px;
-            // key | scale | what is playing
+            // dot labels | legend | what is playing
             HorizontalLayout {
-                height: 36px;
-                spacing: 14px;
+                height: 34px;
+                spacing: 16px;
                 Text {
-                    text: "KEY";
+                    text: "DOTS SHOW";
                     color: T.text-3;
                     font-size: 11px;
                     font-weight: 700;
                     letter-spacing: 0.8px;
                     vertical-alignment: center;
                 }
-                Group {
-                    width: keys.preferred-width + 6px;
-                    keys := HorizontalLayout {
+                Rectangle {
+                    width: 3 * 76px + 8px;
+                    border-radius: T.r;
+                    background: T.well;
+                    border-width: 1px;
+                    border-color: T.line;
+                    HorizontalLayout {
                         padding: 3px;
-                        spacing: 1px;
-                        for k[i] in ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]: Seg {
-                            text: k;
-                            active: neck-key == i;
-                            clicked => { key-picked(i); }
+                        spacing: 2px;
+                        for m[i] in ["Notes", "Intervals", "Nothing"]: Rectangle {
+                            horizontal-stretch: 1;
+                            Pick {
+                                segment: true;
+                                width: parent.width;
+                                height: parent.height;
+                                text: m;
+                                active: label-mode == i;
+                                clicked => { label-mode = i; }
+                            }
                         }
                     }
                 }
-                Group {
-                    width: sc.preferred-width + 6px;
-                    sc := HorizontalLayout {
-                        padding: 3px;
-                        spacing: 6px;
-                        Step {
-                            text: "‹";
-                            clicked => { scale-step(-1); }
+                // legend
+                for l[i] in ["root", "in the scale", "playing now"]: HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 7px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 14px;
+                            height: 14px;
+                            border-radius: T.r-pill;
+                            background: i == 0 ? T.accent : i == 1 ? T.ill-16171b : T.led-green;
+                            border-width: i == 1 ? 1.5px : 0;
+                            border-color: T.accent.with-alpha(0.8);
                         }
-                        Text {
-                            width: 150px;
-                            text: neck-scale;
-                            color: T.text;
-                            font-size: 12.5px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        Step {
-                            text: "›";
-                            clicked => { scale-step(1); }
-                        }
+                    }
+                    Text {
+                        text: l;
+                        color: T.text-2;
+                        font-size: 12px;
+                        vertical-alignment: center;
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
@@ -148,48 +255,72 @@ export component NeckPage inherits VerticalLayout {
                 if !(engine && active): Text {
                     text: engine ? "Play a note to see it on the neck" : "Start the PC engine to see what you play";
                     color: T.text-3;
-                    font-size: 12.5px;
+                    font-size: 13px;
                     vertical-alignment: center;
                 }
             }
             Rectangle { vertical-stretch: 1; }
-            // string pitch grows with the window, 30..52 px
+            // string pitch grows with the window, 30..64 px
             Neck {
                 vertical-stretch: 2;
                 min-height: max(4, neck-strings.length) * 30px + 22px;
-                max-height: max(4, neck-strings.length) * 52px + 22px;
+                max-height: max(4, neck-strings.length) * 64px + 22px;
                 strings: neck-strings;
                 dots: neck-dots;
                 live: neck-live;
                 lit: root.lit;
+                label-mode: root.label-mode;
             }
-            Rectangle { vertical-stretch: 1; }
-            // legend
+            // the scale as tiles: note, interval; the one you play lights up
             HorizontalLayout {
-                alignment: center;
-                spacing: 18px;
-                height: 18px;
-                for l[i] in ["root", "in the scale", "playing now"]: HorizontalLayout {
-                    spacing: 6px;
+                height: 62px;
+                spacing: 10px;
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "THE SCALE";
+                    color: T.text-3;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.8px;
+                    vertical-alignment: center;
+                }
+                for n[i] in neck-notes: Rectangle {
+                    property <bool> is-root: i == 0;
+                    property <bool> playing: n.pc == live-pc;
+                    width: 62px;
+                    border-radius: T.r;
+                    background: playing ? T.led-green.with-alpha(0.22) : is-root ? T.accent : T.fill;
+                    border-width: 1px;
+                    border-color: playing ? T.led-green : is-root ? T.accent : T.edge;
                     VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 12px;
-                            height: 12px;
-                            border-radius: 6px;
-                            background: i == 0 ? T.accent : i == 1 ? #16171B : T.led-green;
-                            border-width: i == 1 ? 1.5px : 0;
-                            border-color: T.accent.with-alpha(0.75);
+                        spacing: 2px;
+                        Text {
+                            text: n.name;
+                            horizontal-alignment: center;
+                            color: playing ? T.text : is-root ? T.accent-ink : T.text;
+                            font-family: T.display;
+                            font-size: 18px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: n.deg;
+                            horizontal-alignment: center;
+                            color: playing ? T.led-green : is-root ? T.accent-ink : T.text-3;
+                            font-size: 11px;
+                            font-weight: 600;
                         }
                     }
-                    Text {
-                        text: l;
-                        color: T.text-3;
-                        font-size: 11.5px;
-                        vertical-alignment: center;
-                    }
                 }
+                if neck-notes.length == 0: Text {
+                    text: "every note of the neck";
+                    color: T.text-3;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
+            Rectangle { vertical-stretch: 1; }
         }
     }
 }

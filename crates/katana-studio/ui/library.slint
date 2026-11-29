@@ -19,6 +19,10 @@ export struct ToneRow {
     leds: [int],
     /// amp drive 0 acoustic .. 5 high gain (`T.drive`)
     drive: int,
+    /// the user's own tags, comma separated
+    tags: string,
+    /// date of the last edit, YYYY-MM-DD
+    edited: string,
 }
 
 export struct NavItem {
@@ -38,45 +42,6 @@ export struct Essential {
     selected: bool,
 }
 
-/// Pill chip (tag filters, quick-access tones).
-export component Chip inherits Rectangle {
-    in property <string> text;
-    in property <bool> active;
-    in property <color> dot: transparent;
-    callback clicked;
-    width: row.preferred-width + 24px;
-    height: 28px;
-    border-radius: 14px;
-    background: active ? T.accent.with-alpha(0.14) : ta.has-hover ? #ffffff0d : transparent;
-    border-width: 1px;
-    border-color: active ? T.accent.with-alpha(0.45) : #ffffff10;
-    row := HorizontalLayout {
-        x: 12px;
-        spacing: 7px;
-        if dot != transparent: VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 7px;
-                height: 7px;
-                border-radius: 3.5px;
-                background: root.dot;
-            }
-        }
-        Text {
-            text: root.text;
-            color: active ? T.accent-hi : ta.has-hover ? T.text : T.text-2;
-            font-family: T.display;
-            font-size: 12.5px;
-            font-weight: 600;
-            vertical-alignment: center;
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 /// Effect signature: Booster, Mod, FX, Delay, Reverb as block glyphs, lit in the block colour
 /// when on, grey when off. `labels` adds the block name (wide places: live view, legend).
 export component FxSig inherits HorizontalLayout {
@@ -92,7 +57,7 @@ export component FxSig inherits HorizontalLayout {
         border-radius: root.h * 0.28;
         background: on ? c.with-alpha(0.16) : transparent;
         border-width: 1px;
-        border-color: on ? c.with-alpha(0.55) : #ffffff0d;
+        border-color: on ? c.with-alpha(0.55) : T.fill-hover;
         row := HorizontalLayout {
             alignment: center;
             spacing: root.h * 0.3;
@@ -104,7 +69,7 @@ export component FxSig inherits HorizontalLayout {
                     viewbox-width: 24;
                     viewbox-height: 24;
                     commands: Glyphs.path([2, 3, 7, 8, 10][i]);
-                    stroke: on ? c : #3A3E46;
+                    stroke: on ? c : T.line-hi;
                     stroke-width: root.h >= 30px ? 2px : 1.6px;
                     fill: transparent;
                 }
@@ -120,136 +85,201 @@ export component FxSig inherits HorizontalLayout {
     }
 }
 
-/// One preset in the grid. Three levels only: name, amp (dot in the drive colour), and the
-/// five-block effect strip. Index, effect names and actions stay out of the way until hover.
-export component PresetCard inherits Rectangle {
+/// Table column widths (header and rows share them).
+global Cols {
+    out property <length> star: 28px;
+    out property <length> idx: 34px;
+    out property <length> amp: 190px;
+    out property <length> tags: 170px;
+    out property <length> edited: 84px;
+    out property <length> add: 28px;
+}
+
+/// One preset as a table row: favourite star, number, name, amp (drive dot), effect strip,
+/// tags and age. Star and "add to setlist" are always visible; a click selects, a double click
+/// (or Enter) opens it on the rig.
+export component PresetRow inherits Rectangle {
     in property <ToneRow> tone;
     in property <bool> selected;
+    /// room for the tags column
+    in property <bool> wide;
     callback clicked;
     callback opened;
     callback fav;
     callback add;
-    property <bool> hov: ta.has-hover || fta.has-hover || ata.has-hover;
-    height: 96px;
-    border-radius: 12px;
-    background: root.hov ? T.panel-hi : T.panel;
-    border-width: selected ? 1.5px : 1px;
-    border-color: selected ? T.accent : root.hov ? #ffffff1a : #ffffff0d;
+    height: 40px;
+    border-radius: T.r;
+    background: selected ? T.accent.with-alpha(0.10) : ta.has-hover ? T.fill : transparent;
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
         double-clicked => { root.opened(); }
     }
-    Text {
-        x: 16px;
-        y: 14px;
-        width: parent.width - 84px;
-        text: tone.name;
-        overflow: elide;
-        color: T.text;
-        font-family: T.display;
-        font-size: 15.5px;
-        font-weight: 700;
+    if selected: Rectangle {
+        x: 0;
+        y: 10px;
+        width: 3px;
+        height: parent.height - 20px;
+        border-radius: T.r-xs;
+        background: T.accent;
     }
-    // amp: drive dot + model, one quiet line
-    Rectangle {
-        x: 16px;
-        y: 42px;
-        width: 7px;
-        height: 7px;
-        border-radius: 3.5px;
-        background: T.drive(tone.drive);
-    }
-    Text {
-        x: 30px;
-        y: 37px;
-        width: parent.width - 46px;
-        text: tone.amp;
-        overflow: elide;
-        color: T.text-3;
-        font-size: 12.5px;
-    }
-    FxSig {
-        x: 16px;
-        y: parent.height - 32px;
-        h: 18px;
-        leds: tone.leds;
-    }
-    if tone.live: Rectangle {
-        x: parent.width - self.width - 14px;
-        y: parent.height - 32px;
-        width: lt.preferred-width + 26px;
-        height: 18px;
-        border-radius: 9px;
-        background: T.led-red.with-alpha(0.14);
+    HorizontalLayout {
+        x: 0px;
+        width: parent.width;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
         Rectangle {
-            x: 8px;
-            width: 6px;
-            height: 6px;
-            border-radius: 3px;
-            background: T.led-red;
+            width: Cols.star;
+            Icon {
+                d: Icons.star;
+                size: 16px;
+                filled: tone.fav;
+                tint: tone.fav ? T.accent : fta.has-hover ? T.text : T.text-3;
+            }
+            fta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.fav(); }
+            }
         }
-        lt := Text {
-            x: 19px;
-            text: "On amp";
-            color: #FF8A95;
+        Text {
+            width: Cols.idx;
+            text: tone.index;
+            color: T.text-3;
+            font-family: T.mono;
             font-size: 11px;
-            font-weight: 600;
+            horizontal-alignment: right;
+            vertical-alignment: center;
         }
-    }
-    if !tone.live && root.hov: Text {
-        x: parent.width - self.width - 16px;
-        y: parent.height - 30px;
-        text: "Double-click to edit";
-        color: T.text-3;
-        font-size: 11px;
-    }
-    // add to a setlist (hover)
-    Rectangle {
-        visible: root.hov;
-        x: parent.width - 70px;
-        y: 8px;
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
-        background: ata.has-hover ? T.hover : transparent;
-        Icon {
-            d: Icons.plus;
-            size: 16px;
-            tint: ata.has-hover ? T.text : T.text-2;
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: tone.name;
+                overflow: elide;
+                color: T.text;
+                font-family: T.display;
+                font-size: 15px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            if tone.live: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: lt.preferred-width + 26px;
+                    height: 18px;
+                    border-radius: T.r-pill;
+                    background: T.led-red.with-alpha(0.14);
+                    Rectangle {
+                        x: 8px;
+                        y: 6px;
+                        width: 6px;
+                        height: 6px;
+                        border-radius: T.r-xs;
+                        background: T.led-red;
+                    }
+                    lt := Text {
+                        x: 19px;
+                        text: "On amp";
+                        color: T.live-ink;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
-        ata := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.add(); }
+        HorizontalLayout {
+            width: Cols.amp;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: T.r-xs;
+                    background: T.drive(tone.drive);
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: tone.amp;
+                overflow: elide;
+                color: T.text-2;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
         }
-    }
-    // favourite star (always visible when set, on hover otherwise)
-    Rectangle {
-        visible: tone.fav || root.hov;
-        x: parent.width - 38px;
-        y: 8px;
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
-        background: fta.has-hover ? T.hover : transparent;
-        Icon {
-            d: Icons.star;
-            size: 16px;
-            filled: tone.fav;
-            tint: tone.fav ? T.accent : T.text-2;
+        VerticalLayout {
+            alignment: center;
+            FxSig {
+                h: 18px;
+                leds: tone.leds;
+            }
         }
-        fta := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.fav(); }
+        if root.wide: Text {
+            width: Cols.tags;
+            text: tone.tags;
+            overflow: elide;
+            color: T.text-3;
+            font-size: 12px;
+            vertical-alignment: center;
         }
-    }
-    if ata.has-hover: Tip {
-        x: parent.width - self.width - 8px;
-        y: 40px;
-        text: "Add to setlist";
+        Text {
+            width: Cols.edited;
+            text: tone.edited;
+            color: T.text-3;
+            font-size: 12px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            width: Cols.add;
+            border-radius: T.r-sm;
+            background: ata.has-hover ? T.hover : transparent;
+            Icon {
+                d: Icons.plus;
+                size: 16px;
+                tint: ata.has-hover ? T.text : T.text-3;
+            }
+            ata := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.add(); }
+            }
+            if ata.has-hover: Tip {
+                x: parent.width - self.width;
+                y: parent.height + 2px;
+                text: "Add to setlist";
+            }
+        }
     }
 }
 
+/// Header line of the table.
+component TableHead inherits Rectangle {
+    in property <bool> wide;
+    height: 28px;
+    HorizontalLayout {
+        x: 0px;
+        width: parent.width;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
+        Rectangle { width: Cols.star; }
+        Text { width: Cols.idx; text: "#"; color: T.text-3; font-size: 11px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+        Text { horizontal-stretch: 1; text: "NAME"; color: T.text-3; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; vertical-alignment: center; }
+        Text { width: Cols.amp; text: "AMP"; color: T.text-3; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; vertical-alignment: center; }
+        Text { width: 5 * 20px + 4 * 4px; text: "EFFECTS"; color: T.text-3; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; vertical-alignment: center; }
+        if root.wide: Text { width: Cols.tags; text: "TAGS"; color: T.text-3; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; vertical-alignment: center; }
+        Text { width: Cols.edited; text: "EDITED"; color: T.text-3; font-size: 11px; font-weight: 600; letter-spacing: 0.8px; horizontal-alignment: right; vertical-alignment: center; }
+        Rectangle { width: Cols.add; }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: T.line; }
+}
+
+/// The library as one dense, keyboard-driven table: Up / Down move the selection, Enter opens it.
 export component LibraryGrid inherits Rectangle {
     in property <[ToneRow]> tones;
     in property <int> selected-index: -1;
@@ -257,25 +287,36 @@ export component LibraryGrid inherits Rectangle {
     callback opened(int);
     callback fav(int);
     callback add(int);
-    property <length> gap: 14px;
-    // roomier cards: fewer, wider columns read faster than a dense wall
-    property <int> cols: Math.max(1, Math.floor((self.width - 10px + gap) / (270px + gap)));
+    property <bool> wide: self.width > 1000px;
+    // rows are sized by the grid, never the grid by its rows (`wide` would loop)
 
-    ListView {
-        for r in Math.ceil(tones.length / cols): HorizontalLayout {
-            padding-right: 10px;
-            padding-bottom: root.gap;
-            spacing: root.gap;
-            for c in root.cols: Rectangle {
-                horizontal-stretch: 1;
-                height: 96px;
-                if r * root.cols + c < tones.length: PresetCard {
-                    tone: tones[r * root.cols + c];
-                    selected: r * root.cols + c == selected-index;
-                    clicked => { root.clicked(r * root.cols + c); }
-                    opened => { root.opened(r * root.cols + c); }
-                    fav => { root.fav(r * root.cols + c); }
-                    add => { root.add(r * root.cols + c); }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.DownArrow {
+                root.clicked(Math.min(tones.length - 1, root.selected-index + 1));
+                return accept;
+            }
+            if e.text == Key.UpArrow {
+                root.clicked(Math.max(0, root.selected-index - 1));
+                return accept;
+            }
+            if e.text == Key.Return && root.selected-index >= 0 {
+                root.opened(root.selected-index);
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            TableHead { wide: root.wide; }
+            ListView {
+                for t[i] in tones: PresetRow {
+                    tone: t;
+                    wide: root.wide;
+                    selected: i == selected-index;
+                    clicked => { fs.focus(); root.clicked(i); }
+                    opened => { root.opened(i); }
+                    fav => { root.fav(i); }
+                    add => { root.add(i); }
                 }
             }
         }
@@ -290,14 +331,14 @@ export component SetRow inherits Rectangle {
     // the "LIBRARY" header (All / Favorites) belongs to the Library tab
     height: item.kind == 4 ? (item.id == "h-lib" ? 0px : 34px) : item.kind >= 2 ? 44px : 0px;
     visible: item.kind >= 2 && item.id != "h-lib";
-    border-radius: 10px;
+    border-radius: T.r;
     background: item.kind == 4 ? transparent : selected ? T.panel-hi : ta.has-hover ? T.hover.with-alpha(0.6) : transparent;
     if item.kind == 4: Text {
         x: 12px;
         y: parent.height - 22px;
         text: item.name == "SETLISTS" ? "Your setlists" : "Amp backups";
         color: T.text-3;
-        font-size: 11.5px;
+        font-size: 12px;
         font-weight: 600;
     }
     if item.kind != 4 && selected: Rectangle {
@@ -305,7 +346,7 @@ export component SetRow inherits Rectangle {
         y: 12px;
         width: 3px;
         height: parent.height - 24px;
-        border-radius: 1.5px;
+        border-radius: T.r-xs;
         background: T.accent;
     }
     if item.kind != 4: HorizontalLayout {
@@ -325,7 +366,7 @@ export component SetRow inherits Rectangle {
             text: item.name;
             overflow: elide;
             color: root.selected ? T.text : T.text-2;
-            font-size: 13.5px;
+            font-size: 13px;
             font-weight: root.selected ? 600 : 400;
             vertical-alignment: center;
         }
@@ -351,9 +392,9 @@ component RowAction inherits Rectangle {
     callback clicked;
     width: 30px;
     height: 30px;
-    border-radius: 8px;
+    border-radius: T.r;
     // sits on the paper setlist: dark ink
-    background: ta.has-hover && enabled ? (danger ? #C8372D26 : #0000001a) : transparent;
+    background: ta.has-hover && enabled ? (danger ? T.danger.with-alpha(0.15) : T.fill) : transparent;
     Icon {
         d: root.icon;
         size: 16px;
@@ -380,8 +421,8 @@ export component SongRow inherits Rectangle {
     callback moved(int);
     callback removed;
     height: 64px;
-    border-radius: 4px;
-    background: ta.has-hover && !selected ? #ffffff08 : transparent;
+    border-radius: T.r-sm;
+    background: ta.has-hover && !selected ? T.fill : transparent;
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -393,13 +434,13 @@ export component SongRow inherits Rectangle {
         y: 10px;
         width: parent.width - 16px;
         height: parent.height - 20px;
-        border-radius: 3px;
+        border-radius: T.r-sm;
         background: T.accent.with-alpha(0.12);
         border-width: 1px;
         border-color: T.accent.with-alpha(0.35);
     }
     // row divider
-    Rectangle { x: 8px; y: parent.height - 1px; width: parent.width - 16px; height: 1px; background: #ffffff0a; }
+    Rectangle { x: 8px; y: parent.height - 1px; width: parent.width - 16px; height: 1px; background: T.fill; }
     HorizontalLayout {
         padding-left: 18px;
         padding-right: 12px;
@@ -409,7 +450,7 @@ export component SongRow inherits Rectangle {
             text: (number < 10 ? "0" : "") + number;
             color: selected ? T.accent : T.text-3;
             font-family: T.mono;
-            font-size: 17px;
+            font-size: 15px;
             font-weight: 700;
             vertical-alignment: center;
         }
@@ -420,33 +461,32 @@ export component SongRow inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: tone.name.to-uppercase();
+                    text: tone.name;
                     overflow: elide;
                     color: T.text;
                     font-family: T.display;
-                    font-size: 20px;
+                    font-size: 18px;
                     font-weight: 700;
-                    letter-spacing: 0.6px;
                 }
                 if tone.live: VerticalLayout {
                     alignment: center;
                     Rectangle {
                         width: lt.preferred-width + 22px;
                         height: 18px;
-                        border-radius: 9px;
+                        border-radius: T.r;
                         background: T.led-red.with-alpha(0.14);
                         Rectangle {
                             x: 7px;
                             width: 6px;
                             height: 6px;
-                            border-radius: 3px;
+                            border-radius: T.r-sm;
                             background: T.led-red;
                         }
                         lt := Text {
                             x: 16px;
                             text: "On amp";
-                            color: #FF8A95;
-                            font-size: 10.5px;
+                            color: T.live-ink;
+                            font-size: 11px;
                             font-weight: 600;
                         }
                     }
@@ -460,8 +500,8 @@ export component SongRow inherits Rectangle {
                 font-size: 12px;
             }
         }
-        // effect signature (hidden while the row shows its actions)
-        if !ta.has-hover || !editable: HorizontalLayout {
+        // effect signature
+        HorizontalLayout {
             horizontal-stretch: 0;
             spacing: 14px;
             VerticalLayout {
@@ -479,7 +519,8 @@ export component SongRow inherits Rectangle {
                 }
             }
         }
-        if ta.has-hover && editable: HorizontalLayout {
+        // move and remove are always there: a hover-only action is not found
+        if editable: HorizontalLayout {
             horizontal-stretch: 0;
             spacing: 2px;
             VerticalLayout {
@@ -516,9 +557,9 @@ export component ToneItem inherits Rectangle {
     in property <bool> selected;
     callback clicked;
     height: 50px;
-    border-radius: 10px;
+    border-radius: T.r;
     background: selected ? T.panel-hi : ta.has-hover ? T.hover : transparent;
-    if selected: Rectangle { x: 0; y: 14px; width: 3px; height: parent.height - 28px; border-radius: 1.5px; background: T.accent; }
+    if selected: Rectangle { x: 0; y: 14px; width: 3px; height: parent.height - 28px; border-radius: T.r-xs; background: T.accent; }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -535,14 +576,14 @@ export component ToneItem inherits Rectangle {
                 text: tone.name;
                 color: T.text;
                 font-family: T.display;
-                font-size: 16px;
+                font-size: 15px;
                 font-weight: 600;
                 overflow: elide;
             }
             Text {
                 text: tone.fx != "" ? tone.amp + " · " + tone.fx : tone.amp;
                 color: T.text-3;
-                font-size: 11.5px;
+                font-size: 12px;
                 overflow: elide;
             }
         }
@@ -598,48 +639,48 @@ component BoardArt inherits Rectangle {
     property <length> total: blocks.length * (bw + gap) - gap;
     width: total + 28px;
     height: 58px;
-    border-radius: 9px;
-    background: #0D0E11d0;
+    border-radius: T.r;
+    background: T.tip-bg;
     border-width: 1px;
-    border-color: #ffffff12;
+    border-color: T.edge;
     // cable
     Rectangle {
         x: 6px;
         y: 20px;
         width: parent.width - 12px;
         height: 2px;
-        background: #4A4E57;
+        background: T.mini-cable;
     }
     for b[i] in blocks: Rectangle {
         x: 14px + i * (root.bw + root.gap);
         y: 8px;
         width: root.bw;
         height: 42px;
-        border-radius: 3px;
-        background: b.is-amp ? #24262B : b.on ? b.hue : #2A2D33;
+        border-radius: T.r-sm;
+        background: b.is-amp ? T.mini-amp : b.on ? b.hue : T.mini-off;
         border-width: 1px;
-        border-color: #00000060;
+        border-color: T.shade;
         if b.is-amp: Rectangle {
             x: 2px;
             y: 2px;
             width: parent.width - 4px;
             height: 10px;
-            border-radius: 2px;
+            border-radius: T.r-xs;
             background: T.accent;
         }
         if !b.is-amp: Rectangle {
             y: 5px;
             width: 4px;
             height: 4px;
-            border-radius: 2px;
-            background: b.on ? T.led-green : #00000060;
+            border-radius: T.r-xs;
+            background: b.on ? T.led-green : T.shade;
         }
         if !b.is-amp: Rectangle {
             y: parent.height - 12px;
             width: 8px;
             height: 8px;
-            border-radius: 4px;
-            background: b.on ? #E8EAF0 : #6B7180;
+            border-radius: T.r-sm;
+            background: b.on ? T.text : T.mini-ink-off;
         }
     }
 }
@@ -650,12 +691,9 @@ export component StarterCard inherits Rectangle {
     callback used;
     height: 262px;
     border-radius: T.r-card;
-    background: ta.has-hover ? @linear-gradient(180deg, #2A2826 0%, #1D1C1A 100%) : @linear-gradient(180deg, #232120 0%, #181716 100%);
+    background: ta.has-hover ? T.panel-hi : T.panel;
     border-width: 1px;
-    border-color: #ffffff12;
-    drop-shadow-blur: 8px;
-    drop-shadow-offset-y: 3px;
-    drop-shadow-color: #00000090;
+    border-color: ta.has-hover ? T.edge-hi : T.edge;
     clip: true;
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -665,16 +703,7 @@ export component StarterCard inherits Rectangle {
     Rectangle {
         y: 0;
         height: 118px;
-        background: @linear-gradient(135deg, t.hue.darker(0.35).with-alpha(0.85) 0%, t.hue.darker(0.8).with-alpha(0.55) 55%, #14161A 100%);
-        // soft light pool behind the board
-        Rectangle {
-            x: parent.width - 150px;
-            y: -60px;
-            width: 220px;
-            height: 220px;
-            border-radius: 110px;
-            background: t.hue.with-alpha(0.10);
-        }
+        background: t.hue.with-alpha(0.16);
         BoardArt {
             x: (parent.width - self.width) / 2;
             y: 36px;
@@ -685,8 +714,8 @@ export component StarterCard inherits Rectangle {
             y: 12px;
             width: st.preferred-width + 18px;
             height: 22px;
-            border-radius: 11px;
-            background: #0D0E11a0;
+            border-radius: T.r-pill;
+            background: T.well;
             st := Text {
                 text: t.style;
                 color: T.text;
@@ -743,7 +772,7 @@ export component StarterCard inherits Rectangle {
         y: parent.height - 40px;
         width: ut.preferred-width + 28px;
         height: 30px;
-        border-radius: 15px;
+        border-radius: T.r-pill;
         background: uta.pressed ? T.accent-lo : uta.has-hover ? T.accent-hi : ta.has-hover ? T.accent : T.hover;
         ut := Text {
             text: "Use this rig";

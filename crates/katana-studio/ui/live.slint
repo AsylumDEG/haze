@@ -13,39 +13,19 @@ component BigStep inherits Rectangle {
     width: 96px;
     height: 128px;
     opacity: enabled ? 1 : 0.35;
+    // flat footswitch: a disc, the arrow, a darker disc while pressed
     Rectangle {
         y: 0;
         width: 96px;
         height: 96px;
-        border-radius: 48px;
-        background: @radial-gradient(circle, #2A2A2C 0%, #0E0E0F 100%);
+        border-radius: T.r-pill;
+        background: ta.pressed ? T.fill-press : ta.has-hover ? T.hover : T.panel-hi;
         border-width: 1px;
-        border-color: #ffffff14;
-        drop-shadow-blur: 18px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #000000;
-        Rectangle {
-            width: 74px;
-            height: 74px;
-            border-radius: 37px;
-            background: @radial-gradient(circle, #DADDE2 0%, #8D9199 60%, #4C5057 100%);
-            border-width: 1px;
-            border-color: #000000;
-            Rectangle {
-                width: ta.pressed ? 48px : 54px;
-                height: self.width;
-                border-radius: self.width / 2;
-                background: ta.pressed
-                    ? @linear-gradient(135deg, #8A8F98 0%, #D0D3D8 100%)
-                    : @linear-gradient(135deg, #FAFBFC 0%, #BFC3CA 50%, #737881 100%);
-                border-width: 1px;
-                border-color: #2E3036;
-                Icon {
-                    d: root.icon;
-                    size: 26px;
-                    tint: #2B2E33;
-                }
-            }
+        border-color: T.edge-hi;
+        Icon {
+            d: root.icon;
+            size: 32px;
+            tint: T.text;
         }
     }
     Silk {
@@ -74,17 +54,8 @@ export component LiveView inherits Rectangle {
     property <bool> has: selected-index >= 0 && selected-index < tones.length;
     property <bool> has-next: selected-index + 1 < tones.length;
 
-    background: #070707;
+    background: T.well;
     TouchArea { }
-    // spotlight on the song
-    Rectangle {
-        x: parent.width * 0.5 - self.width / 2;
-        y: parent.height * 0.44 - self.height / 2;
-        width: Math.min(parent.width * 0.9, 1200px);
-        height: self.width * 0.62;
-        border-radius: self.width / 2;
-        background: @radial-gradient(circle, #FFE7B81f 0%, #FFE7B80a 40%, #FFE7B800 70%);
-    }
     fs := FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
@@ -111,7 +82,7 @@ export component LiveView inherits Rectangle {
         text: root.list-name.to-uppercase();
         color: T.silk-2;
         font-family: T.display;
-        font-size: 17px;
+        font-size: 18px;
         font-weight: 700;
         letter-spacing: 1.5px;
     }
@@ -129,10 +100,10 @@ export component LiveView inherits Rectangle {
         y: 22px;
         width: et.preferred-width + 30px;
         height: 34px;
-        border-radius: 6px;
-        background: eta.has-hover ? @linear-gradient(180deg, #3A3734 0%, #201E1C 100%) : @linear-gradient(180deg, #2E2B28 0%, #1A1917 100%);
+        border-radius: T.r;
+        background: eta.has-hover ? T.fill-hover : T.fill;
         border-width: 1px;
-        border-color: #000000c0;
+        border-color: T.edge;
         et := Text {
             text: "EXIT LIVE  ·  ESC";
             color: T.silk;
@@ -160,7 +131,7 @@ export component LiveView inherits Rectangle {
             horizontal-alignment: center;
             color: T.accent;
             font-family: T.mono;
-            font-size: 40px;
+            font-size: 38px;
             font-weight: 700;
         }
         Text {
@@ -216,15 +187,9 @@ export component LiveView inherits Rectangle {
         if root.has && tones[selected-index].live: Text {
             text: "● On amp";
             horizontal-alignment: center;
-            color: T.led-red;
+            color: T.live-ink;
             font-size: 15px;
             font-weight: 700;
-        }
-        if root.has && !tones[selected-index].live && connected: Text {
-            text: "Sending to amp…";
-            horizontal-alignment: center;
-            color: T.text-3;
-            font-size: 15px;
         }
     }
 
@@ -265,7 +230,7 @@ export component LiveView inherits Rectangle {
                 text: "NEXT";
                 color: T.text-3;
                 font-family: T.mono;
-                font-size: 14px;
+                font-size: 15px;
                 font-weight: 700;
                 letter-spacing: 2px;
                 vertical-alignment: center;

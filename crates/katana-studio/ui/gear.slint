@@ -6,47 +6,25 @@
 import { T } from "theme.slint";
 import { Icon, Tip } from "widgets.slint";
 
-/// Panel surface: flat, a faint top-lit gradient, hairline edge.
+/// Panel surface: flat fill, hairline edge.
 export component Faceplate inherits Rectangle {
-    background: @linear-gradient(180deg, T.face-top 0%, T.face-bot 100%);
-    Rectangle { y: 0; height: 1px; background: #ffffff12; }
-    Rectangle { y: parent.height - 1px; height: 1px; background: #00000080; }
+    background: T.panel;
+    border-width: 1px;
+    border-color: T.edge;
     @children
 }
 
-/// App background: deep graphite, a touch lighter at the top.
-export component Tolex inherits Rectangle {
-    clip: true;
-    background: @linear-gradient(180deg, T.app-top 0%, T.app-bot 100%);
-    @children
-}
-
-/// Pedalboard: a recessed tray with a fine dot grid.
-export component Felt inherits Rectangle {
+/// App background: deep graphite.
+export component Panel inherits Rectangle {
     clip: true;
     background: T.bg;
-    Image {
-        width: parent.width;
-        height: parent.height;
-        source: @image-url("tex/dots.png");
-        horizontal-tiling: repeat;
-        vertical-tiling: repeat;
-    }
     @children
-}
-
-/// (hardware look) screw head: not drawn in the modern look.
-export component PanelScrew inherits Rectangle {
-    in property <length> size: 10px;
-    width: 0;
-    height: 0;
-    visible: false;
 }
 
 /// Vertical divider between bar sections.
 export component Groove inherits Rectangle {
     width: 1px;
-    Rectangle { y: 6px; height: parent.height - 12px; background: #ffffff14; }
+    Rectangle { y: 6px; height: parent.height - 12px; background: T.fill-press; }
 }
 
 /// Status dot: solid with a soft halo when lit, a dim ring when off.
@@ -59,14 +37,14 @@ export component Lamp inherits Rectangle {
     if lit: Rectangle {
         width: root.size * 2.2;
         height: root.size * 2.2;
-        border-radius: self.width / 2;
+        border-radius: T.r-pill;
         background: @radial-gradient(circle, root.c.with-alpha(0.32) 0%, root.c.with-alpha(0) 70%);
     }
     Rectangle {
         width: root.size * 0.72;
         height: root.size * 0.72;
-        border-radius: self.width / 2;
-        background: lit ? root.c : #ffffff1f;
+        border-radius: T.r-pill;
+        background: lit ? root.c : T.ill-ffffff1f;
     }
 }
 
@@ -81,18 +59,18 @@ export component BatToggle inherits Rectangle {
     in property <color> right-c: T.accent;
     callback picked(bool);
     width: 112px;
-    height: 32px;
-    border-radius: 8px;
+    height: T.h-md;
+    border-radius: T.r;
     background: T.well;
     border-width: 1px;
-    border-color: #ffffff12;
+    border-color: T.edge;
     // sliding thumb, tinted with the selected engine colour
     Rectangle {
         x: root.right ? parent.width / 2 : 3px;
         y: 3px;
         width: parent.width / 2 - 3px;
         height: parent.height - 6px;
-        border-radius: 6px;
+        border-radius: T.r;
         background: (root.right ? root.right-c : root.left-c).with-alpha(0.16);
         border-width: 1px;
         border-color: (root.right ? root.right-c : root.left-c).with-alpha(0.5);
@@ -158,11 +136,11 @@ export component VuMeter inherits Rectangle {
     in property <bool> compact;
     property <int> segs: compact ? 12 : 16;
     width: compact ? 78px : 96px;
-    height: 32px;
-    border-radius: 8px;
+    height: T.h-md;
+    border-radius: T.r;
     background: T.well;
     border-width: 1px;
-    border-color: #ffffff12;
+    border-color: T.edge;
     Text {
         x: root.compact ? 6px : 9px;
         width: 26px;
@@ -172,7 +150,7 @@ export component VuMeter inherits Rectangle {
         font-family: T.display;
         font-size: 10px;
         font-weight: 700;
-        letter-spacing: 0.6px;
+        letter-spacing: 0.5px;
         vertical-alignment: center;
     }
     for i in root.segs: Rectangle {
@@ -180,110 +158,28 @@ export component VuMeter inherits Rectangle {
         y: (parent.height - 12px) / 2;
         width: 2px;
         height: 12px;
-        border-radius: 1px;
+        border-radius: T.r-xs;
         background: (i + 0.5) / root.segs <= root.level
             ? (i * 16 >= 14 * root.segs ? T.led-red : i * 16 >= 11 * root.segs ? T.led-yellow : T.led-green)
-            : #ffffff14;
+            : T.fill-press;
     }
     Rectangle {
         x: parent.width - 12px;
         y: (parent.height - 5px) / 2;
         width: 5px;
         height: 5px;
-        border-radius: 2.5px;
-        background: root.clipped ? T.led-red : #ffffff1a;
-    }
-}
-
-/// Page tab: quiet text, a soft filled pill when active, optional count badge.
-export component PanelKey inherits Rectangle {
-    in property <string> text;
-    in property <string> badge;
-    in property <bool> active;
-    /// side padding (narrow top bar: less)
-    in property <length> pad: 12px;
-    callback clicked;
-    width: row.preferred-width + 2 * pad;
-    height: 34px;
-    border-radius: 8px;
-    background: active ? #ffffff12 : ta.has-hover ? #ffffff09 : transparent;
-    // active marker under the label
-    if active: Rectangle {
-        x: root.pad;
-        y: parent.height - 2px;
-        width: parent.width - 2 * root.pad;
-        height: 2px;
-        border-radius: 1px;
-        background: T.accent;
-    }
-    row := HorizontalLayout {
-        x: root.pad;
-        width: parent.width - 2 * root.pad;
-        alignment: start;
-        spacing: 7px;
-        Text {
-            text: root.text;
-            vertical-alignment: center;
-            color: root.active ? T.text : ta.has-hover ? T.text : T.text-2;
-            font-family: T.display;
-            font-size: 13px;
-            font-weight: 600;
-            letter-spacing: 0.4px;
-        }
-        if root.badge != "": VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: bt.preferred-width + 10px;
-                height: 17px;
-                border-radius: 8.5px;
-                background: root.active ? T.accent.with-alpha(0.18) : #ffffff0d;
-                bt := Text {
-                    text: root.badge;
-                    color: root.active ? T.accent-hi : T.text-3;
-                    font-size: 10.5px;
-                    font-weight: 700;
-                }
-            }
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-/// Ghost icon button (help, settings).
-export component RoundKey inherits Rectangle {
-    in property <string> icon;
-    in property <string> tip;
-    callback clicked;
-    width: 34px;
-    height: 34px;
-    border-radius: 8px;
-    background: ta.pressed ? #ffffff16 : ta.has-hover ? #ffffff0d : transparent;
-    Icon {
-        d: root.icon;
-        size: 18px;
-        tint: ta.has-hover ? T.text : T.text-2;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-    if ta.has-hover && tip != "": Tip {
-        x: parent.width - self.width;
-        y: parent.height + 8px;
-        text: root.tip;
+        border-radius: T.r-xs;
+        background: root.clipped ? T.led-red : T.edge-hi;
     }
 }
 
 /// Status well in the top bar (device / engine).
 export component Inset inherits Rectangle {
-    height: 36px;
-    border-radius: 10px;
+    height: T.h-md;
+    border-radius: T.r;
     background: T.well;
     border-width: 1px;
-    border-color: #ffffff12;
+    border-color: T.edge;
     @children
 }
 
@@ -292,9 +188,12 @@ export component BrandPlate inherits Rectangle {
     // app icon (the same tile as the desktop entry) + wordmark, no plate: the brand is
     // not a button. Compact: icon only.
     in property <bool> compact;
-    width: row.preferred-width;
+    // fixed widths: sizing from the content would loop with the window-width test that picks `compact`
+    width: compact ? 38px : 108px;
     height: 38px;
     row := HorizontalLayout {
+        x: 0px;
+        width: parent.width;
         spacing: 10px;
         VerticalLayout {
             alignment: center;
@@ -311,61 +210,19 @@ export component BrandPlate inherits Rectangle {
                 text: "Haze";
                 color: T.silk;
                 font-family: T.display;
-                font-size: 22px;
+                font-size: 24px;
                 font-weight: 700;
-                letter-spacing: 0.4px;
+                letter-spacing: 0.5px;
             }
             Text {
                 text: "STUDIO";
                 color: T.silk-2;
                 font-family: T.display;
-                font-size: 9.5px;
+                font-size: 10px;
                 font-weight: 700;
                 letter-spacing: 2.6px;
             }
         }
-    }
-}
-
-/// Latching key with a status dot (bypass, bright, variation, tap). On: accent-tinted.
-export component LatchKey inherits Rectangle {
-    in property <string> text;
-    in property <bool> on;
-    in property <bool> lamp: true;
-    in property <color> c: T.accent;
-    /// cap for narrow cells: the label elides past it
-    in property <length> max-w: 10000px;
-    callback clicked;
-    width: Math.min(row.preferred-width + 24px, max-w);
-    height: 32px;
-    border-radius: 8px;
-    background: on ? root.c.with-alpha(ta.has-hover ? 0.22 : 0.15)
-        : ta.pressed ? #ffffff18 : ta.has-hover ? #ffffff10 : #ffffff08;
-    border-width: 1px;
-    border-color: on ? root.c.with-alpha(0.5) : #ffffff12;
-    row := HorizontalLayout {
-        x: 12px;
-        width: parent.width - 24px;
-        alignment: center;
-        spacing: 7px;
-        if root.lamp: VerticalLayout {
-            alignment: center;
-            Lamp { size: 9px; c: root.c; lit: root.on; }
-        }
-        Text {
-            text: root.text;
-            vertical-alignment: center;
-            color: root.on ? T.text : ta.has-hover ? T.text : T.text-2;
-            font-family: T.display;
-            font-size: 12px;
-            font-weight: 700;
-            letter-spacing: 0.6px;
-            overflow: elide;
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -381,24 +238,18 @@ export component Silk inherits Text {
 /// Setlist sheet: the one large card of its page, a hair lighter than the panels so the
 /// running order reads first.
 export component Paper inherits Rectangle {
-    background: @linear-gradient(180deg, #1D1F24 0%, #18191D 100%);
-    border-radius: 14px;
+    background: T.panel;
+    border-radius: T.r-card;
     border-width: 1px;
-    border-color: #ffffff12;
-    drop-shadow-blur: 18px;
-    drop-shadow-offset-y: 8px;
-    drop-shadow-color: #00000080;
+    border-color: T.edge;
     @children
 }
 
 /// Card surface: cards, menus, side panels.
 export component Plate inherits Rectangle {
-    border-radius: 12px;
-    background: @linear-gradient(180deg, #1C1D22 0%, #17181C 100%);
+    border-radius: T.r-card;
+    background: T.panel;
     border-width: 1px;
-    border-color: #ffffff10;
-    drop-shadow-blur: 16px;
-    drop-shadow-offset-y: 6px;
-    drop-shadow-color: #00000080;
+    border-color: T.edge;
     @children
 }

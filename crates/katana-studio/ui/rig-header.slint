@@ -1,0 +1,320 @@
+// Tone header of the Rig page: previous/next, the name field, favourite, browse, save / revert,
+// undo / redo, A/B, send to amp and the preset actions menu.
+import { T } from "theme.slint";
+import { Btn, Icon, Icons } from "widgets.slint";
+import { Menu, Pick } from "parts.slint";
+
+export component RigHeader inherits HorizontalLayout {
+    in property <string> nav-title;
+    in property <int> selected-index;
+    in property <bool> hw-mode;
+    in property <int> ab-slot;
+    in property <bool> ab-has-b;
+    in property <bool> connected;
+    in property <string> ed-name;
+    in property <bool> ed-fav;
+    in property <string> ed-tags;
+    in property <bool> ed-dirty;
+    in property <bool> ed-live;
+    in property <string> ed-amp-name;
+    in property <int> ed-fx-on;
+    in property <int> ed-fx-all;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <int> tone-count;
+    callback rename(string);
+    callback toggle-fav();
+    callback audition();
+    callback save();
+    callback save-copy();
+    callback revert();
+    callback delete-tone();
+    callback export-tone();
+    callback ab-picked(int);
+    callback tone-step(int);
+    callback undo();
+    callback redo();
+    callback open-picker;
+    callback open-slot-picker;
+    callback open-tags;
+    /// give the global shortcuts the keyboard back (after a text field)
+    callback focus-keys;
+    height: 58px;
+    spacing: 10px;
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 2px;
+            Btn {
+                ghost: true;
+                icon: Icons.chevron-left;
+                tip: "Previous preset";
+                clicked => { tone-step(-1); }
+            }
+            Btn {
+                ghost: true;
+                icon: Icons.chevron-right;
+                tip: "Next preset";
+                clicked => { tone-step(1); }
+            }
+        }
+    }
+    Rectangle { width: 2px; }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 10px;
+            // the name is a field: underline says so, Enter or leaving it commits, Esc cancels
+            // (a one-item repeater re-creates the field when another preset loads)
+            for nm in [ed-name]: Rectangle {
+                width: Math.max(120px, Math.min(ti.preferred-width + 20px, 520px));
+                horizontal-stretch: 0;
+                Rectangle {
+                    y: parent.height - 2px;
+                    height: ti.has-focus ? 2px : 1px;
+                    background: ti.has-focus ? T.accent : T.line-hi;
+                }
+                ti := TextInput {
+                    x: 0px;
+                    width: parent.width - 20px;
+                    text: nm;
+                    color: T.silk;
+                    font-family: T.display;
+                    font-size: 30px;
+                    font-weight: 700;
+                    single-line: true;
+                    accepted => {
+                        self.clear-focus();
+                        focus-keys();
+                    }
+                    key-pressed(e) => {
+                        if e.text == Key.Escape {
+                            self.text = nm;
+                            self.clear-focus();
+                            focus-keys();
+                            return accept;
+                        }
+                        reject
+                    }
+                    changed has-focus => {
+                        if !self.has-focus && self.text != nm && self.text != "" {
+                            rename(self.text);
+                        }
+                    }
+                }
+                Icon {
+                    x: parent.width - 18px;
+                    y: (parent.height - self.size) / 2;
+                    d: Icons.edit;
+                    size: 14px;
+                    tint: T.text-3;
+                    visible: !ti.has-focus;
+                }
+            }
+            Rectangle {
+                width: 24px;
+                Icon {
+                    d: Icons.star;
+                    size: 18px;
+                    filled: ed-fav;
+                    tint: ed-fav ? T.accent : T.text-2;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { toggle-fav(); }
+                }
+            }
+            // quick preset picker window
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: bt.preferred-width + 36px;
+                    height: 28px;
+                    border-radius: T.r;
+                    background: bta.has-hover ? T.fill-hover : T.fill;
+                    border-width: 1px;
+                    border-color: T.edge;
+                    bt := Text {
+                        x: 12px;
+                        text: "BROWSE";
+                        color: T.silk-2;
+                        font-family: T.display;
+                        font-size: 13px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                    }
+                    Icon {
+                        x: parent.width - 22px;
+                        d: Icons.chevron-down;
+                        size: 14px;
+                        tint: T.text-2;
+                    }
+                    bta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { open-picker(); }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: ed-amp-name;
+                color: T.text-2;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "·   " + ed-fx-on + " of " + ed-fx-all + " effects on" + (ed-tags == "" ? "" : "   ·   #" + ed-tags)
+                    + (selected-index >= 0 ? "   ·   " + (selected-index + 1) + " of " + tone-count + " in " + nav-title : "");
+                color: T.text-2;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+        }
+    }
+    if ed-dirty: VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 6px;
+            Btn {
+                compact: true;
+                text: "Revert";
+                clicked => { revert(); }
+            }
+            // the one primary action while there is something to save
+            Btn {
+                primary: true;
+                compact: true;
+                text: ab-slot == 1 ? "Save B" : "Save";
+                clicked => { save(); }
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 2px;
+            Btn {
+                ghost: true;
+                icon: Icons.undo;
+                enabled: can-undo;
+                tip: "Undo (Ctrl+Z)";
+                clicked => { undo(); }
+            }
+            Btn {
+                ghost: true;
+                icon: Icons.redo;
+                enabled: can-redo;
+                tip: "Redo (Ctrl+Y)";
+                clicked => { redo(); }
+            }
+        }
+    }
+    // A/B snapshot compare lives with the preset it compares
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 32px;
+            width: ab.preferred-width + 6px;
+            border-radius: T.r;
+            background: T.shade;
+            ab := HorizontalLayout {
+                x: 3px;
+                y: 3px;
+                height: 26px;
+                spacing: 2px;
+                Pick {
+                    text: "A";
+                    width: 36px;
+                    active: ab-slot == 0;
+                    clicked => { ab-picked(0); }
+                }
+                Pick {
+                    text: ab-has-b ? "B" : "+B";
+                    width: 36px;
+                    active: ab-slot == 1;
+                    clicked => { ab-picked(1); }
+                }
+            }
+        }
+    }
+    if connected && hw-mode: VerticalLayout {
+        alignment: center;
+        Btn {
+            compact: true;
+            text: ed-live ? "On amp" : "Send to amp";
+            clicked => { audition(); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        more-btn := Btn {
+            ghost: true;
+            icon: Icons.more;
+            filled: true;
+            tip: "Preset actions";
+            clicked => { more-menu.show(); }
+        }
+    }
+    more-menu := PopupWindow {
+        x: parent.width - 236px;
+        y: 54px;
+        width: 236px;
+        height: 6 * 36px + 12px;
+        Menu {
+            VerticalLayout {
+                padding: 6px;
+                Btn {
+ ghost: true;
+ menu: true;
+ height: 36px;
+                    text: "Write to amp channel…";
+                    enabled: connected;
+                    clicked => { open-slot-picker(); more-menu.close(); }
+                }
+                Btn {
+ ghost: true;
+ menu: true;
+ height: 36px;
+                    text: "Edit tags…";
+                    clicked => { open-tags(); more-menu.close(); }
+                }
+                Btn {
+ ghost: true;
+ menu: true;
+ height: 36px;
+                    text: "Duplicate";
+                    clicked => { save-copy(); more-menu.close(); }
+                }
+                Btn {
+ ghost: true;
+ menu: true;
+ height: 36px;
+                    text: "Export .tsl";
+                    clicked => { export-tone(); more-menu.close(); }
+                }
+                Btn {
+ ghost: true;
+ menu: true;
+ height: 36px;
+                    text: "Revert changes";
+                    enabled: ed-dirty;
+                    clicked => { revert(); more-menu.close(); }
+                }
+                Btn {
+ ghost: true;
+ menu: true;
+ height: 36px;
+                    text: "Delete (move to trash)";
+                    danger: true;
+                    clicked => { delete-tone(); more-menu.close(); }
+                }
+            }
+        }
+    }
+}

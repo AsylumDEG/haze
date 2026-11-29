@@ -1,0 +1,265 @@
+// The signal chain: caption row (order name, hover help), the pedalboard tray with its IN/OUT
+// terminals, cables, pedals, and the drag-to-reorder gap arithmetic.
+import { T } from "theme.slint";
+import { Icon, Icons } from "widgets.slint";
+import { Silk } from "gear.slint";
+import { Menu } from "parts.slint";
+import { PedalView, ChainNode, Wire, Pedal } from "rig.slint";
+import { ChainOpt } from "types.slint";
+
+export component SignalChain inherits VerticalLayout {
+    in property <[Pedal]> pedals;
+    in property <int> pedal-selected: -1;
+    in property <bool> insp-open;
+    in property <[bool]> drop-ok;
+    in property <string> ed-chain-name;
+    /// the preset is the one playing on the amp: the cables run hot
+    in property <bool> ed-live;
+    in property <[ChainOpt]> chain-presets;
+    /// knob of the selected block driven from the keyboard (1-3 picks it, up/down turn it), -1 none
+    in-out property <int> knob-sel: -1;
+    callback chain-preset(int);
+    callback pedal-clicked(int);
+    callback pedal-toggled(int);
+    callback pedal-drag-start(int);
+    callback pedal-dropped(int, int);
+    callback pedal-knob-set(int, int, float);
+    callback pedal-knob-step(int, int, int);
+
+    // pedalboard geometry: responsive pitch, the drop gap is pure arithmetic.
+    // Boxes shrink (down to 72px) before the chain scrolls, so 11 blocks + IN/OUT fit a laptop.
+    // The pitch keeps >= 14px between boxes: the side jacks and a stub of cable stay visible.
+    property <length> board-w: 1000px;
+    property <length> rail-w: 52px; // IN / OUT terminals and their lead cables
+    property <int> n: Math.max(1, pedals.length);
+    property <length> pw: clamp((board-w - 2 * rail-w - n * 16px) / n, 72px, 112px);
+    property <length> ph: 160px;
+    property <length> jack-y: 62px; // must match PedalView.jack-y
+    property <length> ps: clamp((board-w - 2 * rail-w - n * pw) / n, 14px, 30px);
+    property <length> pitch: pw + ps;
+    property <length> left: (board-w - pedals.length * pitch) / 2;
+    property <int> drag-from: -1;
+    // help line above the chain: which pedal and which part of it is under the pointer
+    property <int> hint-pedal: -1;
+    property <int> hint-zone: 0;
+    property <string> hint-text: !T.hints ? ""
+        : hint-zone == 0 || hint-pedal < 0 || hint-pedal >= pedals.length
+        ? "Click a block to edit it  ·  drag it to reorder"
+        : pedals[hint-pedal].title + ":  " + (
+            hint-zone == 2 ? "drag up / down or scroll to turn a knob"
+            : hint-zone == 3 ? (pedals[hint-pedal].on ? "click the footswitch to bypass" : "click the footswitch to switch it on")
+            : pedals[hint-pedal].movable ? "click to edit  ·  drag to move in the chain" : "click to edit");
+    property <length> drag-x;
+    property <int> gap: clamp(floor((drag-x - left + ps / 2) / pitch + 0.5), 0, pedals.length);
+
+    // ---------- signal chain caption
+    HorizontalLayout {
+        height: 22px;
+        spacing: 10px;
+        Silk {
+            text: "SIGNAL CHAIN";
+            vertical-alignment: center;
+        }
+        // current order (preset name when it matches one); opens the chain presets
+        Rectangle {
+            width: cn.preferred-width + 34px;
+            border-radius: T.r-sm;
+            background: cna.has-hover ? T.hover : transparent;
+            border-width: 1px;
+            border-color: cna.has-hover ? T.line-hi : T.line;
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 7px;
+                spacing: 5px;
+                cn := Text {
+                    text: ed-chain-name;
+                    color: cna.has-hover ? T.text : T.text-2;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Icon { d: Icons.chevron-down; size: 12px; tint: T.text-2; }
+                }
+            }
+            cna := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { chain-menu.show(); }
+            }
+            chain-menu := PopupWindow {
+                x: 0;
+                y: parent.height + 6px;
+                width: 540px;
+                height: chain-presets.length * 58px + 44px;
+                Menu {
+                    VerticalLayout {
+                        padding: 6px;
+                        Text {
+                            height: 30px;
+                            x: 10px;
+                            width: 516px;
+                            text: "CHAIN PRESETS  ·  order only, sounds stay";
+                            color: T.text-3;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        for c[i] in chain-presets: Rectangle {
+                            height: 58px;
+                            border-radius: T.r;
+                            background: ca.has-hover ? T.hover : c.current ? T.panel-hi : transparent;
+                            if c.current: Rectangle { x: 0; y: 10px; width: 3px; height: parent.height - 20px; border-radius: T.r-xs; background: T.accent; }
+                            VerticalLayout {
+                                padding-left: 14px;
+                                padding-right: 12px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 2px;
+                                Text {
+                                    text: c.name;
+                                    color: c.current ? T.accent : T.text;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: c.blurb;
+                                    color: T.text-2;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: c.flow;
+                                    color: T.text-3;
+                                    font-family: T.mono;
+                                    font-size: 10px;
+                                    overflow: elide;
+                                }
+                            }
+                            ca := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { chain-preset(i); chain-menu.close(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            font-size: 12px;
+            text: drag-from >= 0 ? (drop-ok[gap] ? "Release to reorder" : "The Katana can't run blocks in this order") : hint-text;
+            color: drag-from >= 0 ? (drop-ok[gap] ? T.led-green : T.led-red) : hint-zone > 0 ? T.text : T.text-3;
+        }
+    }
+    Rectangle { height: 8px; }
+
+    // ---------- signal chain
+    deck := Rectangle {
+        height: ph + 50px;
+        border-radius: T.r-card;
+        clip: true;
+        // flat recessed tray: no texture, no shadows (the CPU renderer repaints all of it)
+        background: T.well;
+        border-width: 1px;
+        border-color: T.edge;
+        Flickable {
+        // scroll only when even the narrowest boxes do not fit
+        content-width: Math.max(self.width, 2 * rail-w + pedals.length * (72px + 14px));
+        interactive: drag-from < 0;
+    board := Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.content-width;
+        height: parent.height;
+        init => { root.board-w = self.width; }
+        changed width => { root.board-w = self.width; }
+        property <length> py: (self.height - ph) / 2 + 2px;
+        // cables run between the side jacks
+        property <length> wy: py + jack-y;
+        ChainNode {
+            x: 4px;
+            y: board.wy - 20px;
+            text: "IN";
+            hot: ed-live;
+        }
+        ChainNode {
+            x: board.width - 44px;
+            y: board.wy - 20px;
+            text: "OUT";
+            out: true;
+            hot: ed-live;
+        }
+        if pedals.length > 0: Wire {
+            x: 44px;
+            y: board.wy - 1.5px;
+            width: left + ps / 2 - 44px;
+            hot: ed-live;
+        }
+        if pedals.length > 0: Wire {
+            x: left + ps / 2 + (pedals.length - 1) * pitch + pw;
+            y: board.wy - 1.5px;
+            width: board.width - 44px - self.x;
+            hot: ed-live;
+        }
+        for c[i] in Math.max(0, pedals.length - 1): Wire {
+            x: left + ps / 2 + i * pitch + pw;
+            y: board.wy - 1.5px;
+            width: ps;
+            hot: ed-live;
+        }
+        for p[i] in pedals: PedalView {
+            x: left + ps / 2 + i * pitch;
+            y: board.py;
+            width: pw;
+            height: ph;
+            p: p;
+            selected: i == pedal-selected && insp-open;
+            knob-focus: i == pedal-selected ? knob-sel : -1;
+            ghost: i == drag-from;
+            clicked => { knob-sel = -1; pedal-clicked(i); }
+            toggled => { pedal-toggled(i); }
+            knob-set(k, x) => { pedal-knob-set(i, k, x); }
+            zone-changed(z) => {
+                if z > 0 {
+                    hint-pedal = i;
+                    hint-zone = z;
+                } else if hint-pedal == i {
+                    hint-zone = 0;
+                }
+            }
+            knob-step(k, d) => { pedal-knob-step(i, k, d); }
+            drag-start => {
+                drag-from = i;
+                drag-x = self.x + pw / 2;
+                pedal-drag-start(i);
+            }
+            drag-move(mx) => { drag-x = self.x + mx; }
+            dropped => {
+                pedal-dropped(drag-from, gap);
+                drag-from = -1;
+            }
+        }
+        if drag-from >= 0: Rectangle {
+            for ok[g] in drop-ok: Rectangle {
+                border-radius: T.r-xs;
+                x: left + g * pitch - 1px;
+                y: board.py - 4px;
+                width: 2px;
+                height: ph + 8px;
+                background: ok ? (g == gap ? T.led-green : T.led-green.with-alpha(0.25)) : (g == gap ? T.led-red : transparent);
+            }
+        }
+        if drag-from >= 0: PedalView {
+            x: drag-x - pw / 2;
+            y: board.py;
+            width: pw;
+            height: ph;
+            p: pedals[drag-from];
+            lifted: true;
+        }
+    }
+        }
+    }
+}

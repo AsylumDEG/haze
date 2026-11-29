@@ -1,0 +1,227 @@
+// Overlays that only depend on a handful of values: the value list, the settings card, the toast.
+import { ListView } from "std-widgets.slint";
+import { T } from "theme.slint";
+import { Label, Toggle } from "widgets.slint";
+import { Silk } from "gear.slint";
+import { Menu, Pick, SettingsRow } from "parts.slint";
+import { Opt } from "types.slint";
+
+/// Value list (model, type, audio device, tuning...): centred over the window like the preset
+/// picker, titled with what is being chosen, closed by Esc or a click outside.
+export component OptionsOverlay inherits Rectangle {
+    in property <[Opt]> options;
+    in property <string> title;
+    /// open next to the control that asked (window coordinates); otherwise centred over the window
+    in property <bool> anchored;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    callback picked(int);
+    callback closed;
+    background: T.scrim;
+    TouchArea { clicked => { root.closed(); } }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.closed();
+                return accept;
+            }
+            reject
+        }
+    }
+    Menu {
+        x: root.anchored ? clamp(root.anchor-x, 12px, root.width - self.width - 12px) : (parent.width - self.width) / 2;
+        y: root.anchored ? clamp(root.anchor-y + 6px, 12px, root.height - self.height - 12px) : 72px;
+        width: 440px;
+        height: Math.min(root.height - 140px, 64px + options.length * 34px);
+        TouchArea { }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            HorizontalLayout {
+                height: 28px;
+                Label {
+                    horizontal-stretch: 1;
+                    text: root.title;
+                    color: T.text;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "Esc to close";
+                    color: T.text-3;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+            ListView {
+                for o in options: Rectangle {
+                    height: 34px;
+                    border-radius: T.r;
+                    background: ota.has-hover ? T.hover : transparent;
+                    Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: o.label;
+                        overflow: elide;
+                        color: T.text;
+                        vertical-alignment: center;
+                    }
+                    ota := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.closed();
+                            root.picked(o.value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Settings card: appearance and the PC engine's audio, one place.
+export component SettingsMenu inherits Menu {
+    in property <int> ui-scale;
+    in property <string> audio-input;
+    in property <string> audio-device;
+    in property <int> audio-buffer;
+    in property <int> audio-rate;
+    in property <bool> limiter;
+    in property <string> audio-host;
+    callback skin-picked(int);
+    callback effect-names-picked(bool);
+    callback hints-toggled(bool);
+    callback ui-scale-picked(int);
+    callback audio-device-request(bool);
+    callback audio-buffer-picked(int);
+    callback audio-rate-picked(int);
+    callback limiter-toggled(bool);
+    /// the card hides itself before a value list opens over it
+    callback close-requested;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            Silk { text: "APPEARANCE"; }
+            SettingsRow {
+                label: "Look";
+                for k[i] in ["Studio", "Katana panel"]: Pick {
+                    text: k;
+                    active: i == T.skin;
+                    clicked => { skin-picked(i); }
+                }
+            }
+            SettingsRow {
+                label: "Pedal names";
+                for k[i] in ["Effect", "Slot"]: Pick {
+                    text: k;
+                    active: (i == 0) == T.effect-names;
+                    clicked => { effect-names-picked(i == 0); }
+                }
+            }
+            SettingsRow {
+                label: "Help hints";
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        on: T.hints;
+                        toggled(v) => { hints-toggled(v); }
+                    }
+                }
+            }
+            SettingsRow {
+                label: "Interface size";
+                for z in [100, 125, 150]: Pick {
+                    text: z + "%";
+                    active: z == ui-scale;
+                    clicked => { ui-scale-picked(z); }
+                }
+            }
+            Rectangle { height: 8px; }
+            Silk { text: "PC ENGINE AUDIO"; }
+            SettingsRow {
+                label: "Guitar input";
+                Pick {
+                    text: audio-input;
+                    max-width: 200px;
+                    clicked => { root.close-requested(); audio-device-request(true); }
+                }
+            }
+            SettingsRow {
+                label: "Output";
+                Pick {
+                    text: audio-device;
+                    max-width: 200px;
+                    clicked => { root.close-requested(); audio-device-request(false); }
+                }
+            }
+            SettingsRow {
+                label: "Buffer";
+                for b in [64, 128, 256]: Pick {
+                    text: b;
+                    active: b == audio-buffer;
+                    clicked => { audio-buffer-picked(b); }
+                }
+            }
+            SettingsRow {
+                label: "Sample rate";
+                for r in [48000, 96000]: Pick {
+                    text: (r / 1000) + " kHz";
+                    active: r == audio-rate;
+                    clicked => { audio-rate-picked(r); }
+                }
+            }
+            SettingsRow {
+                label: "Limiter";
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        on: limiter;
+                        toggled(v) => { limiter-toggled(v); }
+                    }
+                }
+            }
+            SettingsRow {
+                label: "Host";
+                Text { text: audio-host; color: T.text; font-size: 12px; vertical-alignment: center; }
+            }
+            Text {
+                text: "Amp mode uses the Katana's own audio path; these settings apply to the PC engine.";
+                wrap: word-wrap;
+                color: T.text-3;
+                font-size: 11px;
+            }
+        }
+}
+
+/// Short message at the bottom edge, with an optional action (Undo).
+export component Toast inherits Rectangle {
+    in property <string> text;
+    in property <string> action;
+    in property <bool> error;
+    callback action-clicked;
+    width: tt.preferred-width + 40px + (action != "" ? 70px : 0px);
+    height: 40px;
+    border-radius: T.r-pill;
+    background: error ? T.toast-err : T.toast-bg;
+    border-width: 1px;
+    border-color: error ? T.danger : T.fill-press;
+    drop-shadow-blur: 20px;
+    drop-shadow-color: T.shadow;
+    tt := Text {
+        text: root.text;
+        color: T.text;
+    }
+    if action != "": Rectangle {
+        x: parent.width - self.width - 10px;
+        width: ta-t.preferred-width + 20px;
+        height: 26px;
+        y: 7px;
+        border-radius: T.r-pill;
+        background: tact.has-hover ? T.accent-hi : T.accent;
+        ta-t := Text { text: root.action; color: T.accent-ink; font-weight: 700; font-size: 12px; }
+        tact := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.action-clicked(); }
+        }
+    }
+}

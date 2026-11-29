@@ -1,8 +1,7 @@
-// Status bar under every page: the Practice page key, looper and drum state, the engine
-// requirement, the tuner readout and the Space hint. The practice tools themselves live on
+// Status bar under every page while the PC engine runs: looper and drum state, the tuner readout
+// and the Space hint (the Practice area in the top bar is the way in). The practice tools themselves live on
 // their own page (`page-practice.slint`).
 import { T } from "theme.slint";
-import { Lamp } from "gear.slint";
 
 component Caption inherits Text {
     color: T.text-2;
@@ -32,9 +31,10 @@ export component PracticeDrawer inherits Rectangle {
     callback engine-request();
 
     property <length> bar-h: 34px;
-    property <bool> badge: !engine && !open;
     // fixed band in the stage column: layouts honour min/max, not a bare height
-    min-height: bar-h;
+    // nothing to report while the engine is off: no bar at all (the Practice page explains it)
+    min-height: engine ? bar-h : 0px;
+    visible: engine;
     max-height: self.min-height;
     vertical-stretch: 0;
     background: transparent;
@@ -47,44 +47,13 @@ export component PracticeDrawer inherits Rectangle {
             padding-top: 4px;
             padding-bottom: 2px;
             spacing: 12px;
-            // drawer toggle: a real button, not a caption
-            Rectangle {
-                width: 118px;
-                border-radius: 8px;
-                background: open ? #ffffff14
-                    : hta.has-hover ? #ffffff10 : #ffffff08;
-                border-width: 1px;
-                border-color: #ffffff12;
-                pl := HorizontalLayout {
-                    alignment: center;
-                    spacing: 8px;
-                    Text {
-                        text: open ? "◂" : "♩";
-                        color: open ? T.accent-hi : T.text-2;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: "Practice";
-                        color: open ? T.accent-hi : T.text;
-                        font-family: T.display;
-                        font-size: 13px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-                hta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.toggled(!root.open); }
-                }
-            }
             VerticalLayout {
                 alignment: center;
                 Rectangle {
                     width: 7px;
                     height: 7px;
-                    border-radius: 3.5px;
-                    background: loop-state == 1 ? T.led-red : loop-state == 3 ? T.led-yellow : loop-state == 2 ? T.led-green : #2A2D35;
+                    border-radius: T.r-xs;
+                    background: loop-state == 1 ? T.led-red : loop-state == 3 ? T.led-yellow : loop-state == 2 ? T.led-green : T.ill-2a2d35;
                 }
             }
             Caption {
@@ -93,41 +62,6 @@ export component PracticeDrawer inherits Rectangle {
             }
             Caption { text: drum-on ? "Drums " + bpm + " BPM" : "Drums off"; }
             Rectangle { horizontal-stretch: 1; }
-            // mode requirement as a badge, not a sentence (the Practice page has its own)
-            if badge: VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 0;
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 10px;
-                    VerticalLayout { alignment: center; Lamp { size: 9px; c: T.led-yellow; lit: false; } }
-                    bt := Text {
-                        vertical-alignment: center;
-                        text: T.hw ? "Looper, drums and tuner run on the PC engine" : "Audio engine stopped";
-                        color: T.text-2;
-                        font-size: 12px;
-                    }
-                    // the fix right next to the reason
-                    if T.hw: Rectangle {
-                        width: sw.preferred-width + 20px;
-                        height: 24px;
-                        border-radius: 6px;
-                        background: swa.has-hover ? T.cyan.with-alpha(0.22) : T.cyan.with-alpha(0.12);
-                        border-width: 1px;
-                        border-color: T.cyan.with-alpha(0.45);
-                        sw := Text {
-                            text: "Switch to PC";
-                            color: T.cyan;
-                            font-size: 12px;
-                            font-weight: 600;
-                        }
-                        swa := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.engine-request(); }
-                        }
-                    }
-                }
-            }
             if show-tuner: HorizontalLayout {
                 spacing: 6px;
                 opacity: tuner-active ? 1 : 0.6;
@@ -155,7 +89,7 @@ export component PracticeDrawer inherits Rectangle {
                         y: (parent.height - 14px) / 2;
                         width: 4px;
                         height: 14px;
-                        border-radius: 1px;
+                        border-radius: T.r-xs;
                         background: abs(tuner-cents) < 3 ? T.led-green : T.accent;
                     }
                 }
@@ -168,7 +102,7 @@ export component PracticeDrawer inherits Rectangle {
                     Rectangle {
                         width: kt.preferred-width + 12px;
                         height: 20px;
-                        border-radius: 3px;
+                        border-radius: T.r-sm;
                         background: T.panel-hi;
                         border-width: 1px;
                         border-color: T.line-hi;

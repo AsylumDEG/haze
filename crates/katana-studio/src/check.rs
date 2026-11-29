@@ -52,6 +52,10 @@ pub fn fixture(root: &Path) -> std::io::Result<()> {
     for t in TEMPLATES {
         ids.push(lib.add_patch(t.build(&panel), "fixture", t.blurb)?.0);
     }
+    // fixed dates: the table shows them, and the goldens must not change with the clock
+    for (i, id) in ids.iter().enumerate() {
+        lib.set_modified(id, 1_767_225_600 + i as u64 * 86_400 * 9)?;
+    }
     lib.add_setlist("Friday gig", SetlistKind::Setlist, ids[..4].to_vec())?;
     // IR library: a folder pack, a loose file and a TONE3000 tone with its credit, one starred
     let irs = crate::irlib::dir(root);

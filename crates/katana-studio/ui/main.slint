@@ -8,29 +8,33 @@ import "fonts/JetBrainsMono-Bold.ttf";
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
 import { Label, Btn, Led, Toggle, Icon, Icons } from "widgets.slint";
-import { PedalView, ChainNode, Wire, Pedal, PedalKnob } from "rig.slint";
+import { PedalView, Pedal, PedalKnob } from "rig.slint";
+import { SignalChain } from "signal-chain.slint";
+import { RigHeader } from "rig-header.slint";
 import { ToneRow, NavItem, Essential, TemplateRow, BlockChip } from "library.slint";
 import { Inspector, ParamRow } from "inspector.slint";
 import { PracticeDrawer } from "practice.slint";
 import { PracticePage, MixCh, DrumRow } from "page-practice.slint";
 import { Slot, Opt, ChainOpt } from "types.slint";
 import { Silk } from "gear.slint";
-import { Faceplate, Tolex, Felt, PanelScrew, Groove, Lamp, BatToggle, VuMeter, PanelKey, RoundKey, Inset, BrandPlate } from "gear.slint";
-import { IconBtn, MenuItem, Menu, SlotChip, ModeBtn, Pick, Well, PillDivider, Meter, SettingsRow, PageTab } from "parts.slint";
+import { TopBar, SubNav, SubItem } from "shell.slint";
+import { Panel, Lamp, BatToggle } from "gear.slint";
+import { Menu, SlotChip, Pick, Well, PillDivider, SettingsRow } from "parts.slint";
 import { LibraryPage } from "page-library.slint";
 import { SetlistsPage } from "page-setlists.slint";
 import { StartersPage } from "page-starters.slint";
 import { TunerPage, TunerString } from "page-tuner.slint";
-import { NeckDot } from "neck.slint";
+import { NeckDot, NeckNote } from "neck.slint";
 import { NeckPage } from "page-neck.slint";
 import { PcFxPage, PcCard, PcCtl } from "page-pcfx.slint";
 import { Picker } from "picker.slint";
-import { SlotPicker, ConfirmWrite, ImportDialog, AddToSetlist, TagsDialog, KeysDialog, T3kSplash, T3kKeyDialog } from "dialogs.slint";
+import { SlotPicker, ConfirmWrite, UnsavedDialog, ImportDialog, AddToSetlist, TagsDialog, KeysDialog, T3kSplash, T3kKeyDialog } from "dialogs.slint";
 import { LiveView } from "live.slint";
+import { OptionsOverlay, SettingsMenu, Toast } from "overlays.slint";
 import { IrLibrary, IrRow } from "ir-library.slint";
 import { EmptyState } from "art.slint";
 
-export { T, Pedal, PedalKnob, ToneRow, NavItem, Essential, ParamRow, TemplateRow, BlockChip, Slot, Opt, ChainOpt, TunerString, NeckDot, PcCard, PcCtl, MixCh, DrumRow }
+export { T, Pedal, PedalKnob, ToneRow, NavItem, Essential, ParamRow, TemplateRow, BlockChip, Slot, Opt, ChainOpt, TunerString, NeckDot, NeckNote, PcCard, PcCtl, MixCh, DrumRow }
 
 // ---------------------------------------------------------------- window
 
@@ -44,7 +48,10 @@ export component MainWindow inherits Window {
     // icon without wordmark, closer spacing, shorter labels, narrower engine pill
     // the PC engine has one tab more (PC FX), meters and the engine pill: measured, the full
     // bar needs ~1830px there (compact tabs, meters and device picks fit 1280px)
-    property <bool> bar-compact: self.width < (T.hw ? 1440px : 1840px);
+    // set from the window width by `changed`, not bound: the bar's own width needs feed back into it
+    property <bool> bar-compact: false;
+    init => { bar-compact = self.width < 1400px; }
+    changed width => { bar-compact = self.width < 1400px; }
     min-height: 780px;
     background: T.chrome;
     default-font-family: "Adwaita Sans";
@@ -133,13 +140,17 @@ export component MainWindow inherits Window {
     in property <[NeckDot]> neck-dots;
     in property <[NeckDot]> neck-live;
     in property <int> neck-key;
-    in property <string> neck-scale;
+    in property <[string]> neck-scales;
+    in property <int> neck-scale-index;
+    in property <[NeckNote]> neck-notes;
+    /// pitch class of the note being played, -1 none
+    in property <int> neck-live-pc: -1;
     callback tuner-tuning-request();
     callback tuner-reference-changed(int);
     callback tuner-mute-toggled(bool);
     callback tuner-mode-picked(bool);
     callback neck-key-picked(int);
-    callback neck-scale-step(int);
+    callback neck-scale-picked(int);
     // PC FX page
     in property <[PcCard]> pcfx-cards;
     in property <int> pcfx-bpm: 100;
@@ -165,6 +176,12 @@ export component MainWindow inherits Window {
     in property <float> busy-progress: -1;
     in property <string> toast;
     in property <bool> toast-error;
+    /// label of the toast's action button ("Undo"), "" none
+    in property <string> toast-action;
+    callback toast-action-clicked();
+    /// unsaved-changes dialog (Save / Discard / Cancel = 0 / 1 / 2)
+    in-out property <bool> show-unsaved;
+    callback unsaved-choice(int);
 
     // --- rig
     in property <string> ed-name;
@@ -330,7 +347,44 @@ export component MainWindow inherits Window {
     callback set-tags(string);
     callback redo();
 
-    public function open-popup() { enum-popup.show(); }
+    // ---- shell: three areas group the pages (0 Rig, 1 Library, 2 Setlists, 3 Starters, 4 Tuner, 5 PC FX, 6 Practice, 7 Neck)
+    /// 0 PLAY, 1 LIBRARY, 2 PRACTICE
+    property <int> area: page == 0 || page == 5 ? 0 : page >= 1 && page <= 3 ? 1 : 2;
+    property <bool> lib-empty: nav.length > 1 && nav[1].count == 0;
+    /// the page an area opens on (remembers where you were)
+    property <int> lib-page: 1;
+    property <int> prac-page: 6;
+    changed page => {
+        if page >= 1 && page <= 3 { lib-page = page; }
+        if page == 4 || page == 6 || page == 7 { prac-page = page; }
+    }
+    // PC FX only exists on the PC engine: leave its page when the engine goes
+    changed hw-mode => { if hw-mode && page == 5 { page-picked(0); } }
+    public function open-area(a: int) {
+        page-picked(a == 0 ? 0 : a == 1 ? lib-page : prac-page);
+    }
+    property <[SubItem]> sub-items: area == 0
+        ? [{ text: "Chain", page: 0, tab: -1 }, { text: "PC FX", page: 5, tab: -1 }]
+        : area == 1
+        ? [{ text: "Presets", page: 1, tab: -1 }, { text: "Setlists", page: 2, tab: -1 }, { text: "Starter rigs", page: 3, tab: -1 }]
+        : [{ text: "Drums", page: 6, tab: 0 }, { text: "Looper", page: 6, tab: 1 }, { text: "Trainer", page: 6, tab: 2 },
+           { text: "Mixer", page: 6, tab: 3 }, { text: "Sound", page: 6, tab: 4 }, { text: "Tuner", page: 4, tab: -1 }, { text: "Neck", page: 7, tab: -1 }];
+    /// right end of the sub-navigation: which list you are looking at, or the hint of the Practice tab
+    property <string> sub-context: area == 1
+        ? nav-title + (tag != "" ? "  ·  " + tag : "") + (query != "" ? "  ·  “" + query + "”" : "") + "  ·  " + (tones.length == 1 ? "1 preset" : tones.length + " presets")
+        : page == 6
+        ? (practice-tab == 0 ? (drum-pattern >= 15 ? "click a step: normal → accent → ghost · right-click clears" : "presets are read-only · edit a copy in a user slot")
+            : practice-tab == 3 ? "double-click a fader: 0 dB" : !audio-running ? "settings are kept while the engine is off" : "")
+        : "";
+
+    public function open-popup() { show-options = true; }
+    /// give the global shortcuts the keyboard back (after a dialog or a text field)
+    public function focus-keys() { keys.focus(); }
+    in-out property <bool> show-options;
+    /// the value list opens next to the inspector control that asked for it
+    property <bool> opt-anchored;
+    property <length> opt-x;
+    property <length> opt-y;
 
     property <int> confirm-slot: -1;
     property <bool> show-import;
@@ -343,378 +397,54 @@ export component MainWindow inherits Window {
     in-out property <bool> live-open;
     full-screen: live-open;
 
-    // pedalboard geometry: responsive pitch, the drop gap is pure arithmetic.
-    // Boxes shrink (down to 72px) before the chain scrolls, so 11 blocks + IN/OUT fit a laptop.
-    // The pitch keeps >= 14px between boxes: the side jacks and a stub of cable stay visible.
-    property <length> board-w: 1000px;
-    property <length> rail-w: 52px; // IN / OUT terminals and their lead cables
-    property <int> n: Math.max(1, pedals.length);
-    property <length> pw: clamp((board-w - 2 * rail-w - n * 16px) / n, 72px, 112px);
-    property <length> ph: 160px;
-    property <length> jack-y: 62px; // must match PedalView.jack-y
-    property <length> ps: clamp((board-w - 2 * rail-w - n * pw) / n, 14px, 30px);
-    property <length> pitch: pw + ps;
-    property <length> left: (board-w - pedals.length * pitch) / 2;
-    property <int> drag-from: -1;
-    // help line above the chain: which pedal and which part of it is under the pointer
-    property <int> hint-pedal: -1;
-    property <int> hint-zone: 0;
-    property <string> hint-text: !T.hints ? ""
-        : hint-zone == 0 || hint-pedal < 0 || hint-pedal >= pedals.length
-        ? "Click a block to edit it  ·  drag it to reorder"
-        : pedals[hint-pedal].title + ":  " + (
-            hint-zone == 2 ? "drag up / down or scroll to turn a knob"
-            : hint-zone == 3 ? (pedals[hint-pedal].on ? "click the footswitch to bypass" : "click the footswitch to switch it on")
-            : pedals[hint-pedal].movable ? "click to edit  ·  drag to move in the chain" : "click to edit");
-    property <length> drag-x;
-    property <int> gap: clamp(floor((drag-x - left + ps / 2) / pitch + 0.5), 0, pedals.length);
+    /// knob of the selected block driven from the keyboard (1-3 picks it, ↑/↓ turn it), -1 none
+    property <int> knob-sel: -1;
 
-    Tolex {
+    Panel {
         width: parent.width;
         height: parent.height;
-        // the top bar floats over the page: soft shadow under it
-        Rectangle {
-            y: 64px;
-            height: 16px;
-            background: @linear-gradient(180deg, #00000070 0%, #00000000 100%);
-        }
     }
     VerticalLayout {
-        // ================================================= top bar: brand+mode | device | meters+actions
-        Faceplate {
-            height: 64px;
+        // ================================================= top bar: areas | now | engine
+        TopBar {
             z: 10; // its tooltips hang over the page below
-            PanelScrew { x: 8px; y: (parent.height - self.height) / 2; }
-            PanelScrew { x: parent.width - 18px; y: (parent.height - self.height) / 2; }
-            HorizontalLayout {
-                padding-left: root.bar-compact ? 18px : 28px;
-                padding-right: root.bar-compact ? 18px : 28px;
-                padding-top: 13px;
-                padding-bottom: 13px;
-                spacing: root.bar-compact ? 6px : 16px;
-                // -------- zone 1: brand plate + pages
-                BrandPlate { compact: root.bar-compact; }
-                Groove { }
-                HorizontalLayout {
-                    spacing: 4px;
-                    PanelKey {
-                        pad: root.bar-compact ? 4px : 12px;
-                        text: "RIG";
-                        active: page == 0;
-                        clicked => { page-picked(0); }
-                    }
-                    PanelKey {
-                        pad: root.bar-compact ? 4px : 12px;
-                        text: "LIBRARY";
-                        badge: nav.length > 1 ? nav[1].count : "";
-                        active: page == 1;
-                        clicked => { page-picked(1); }
-                    }
-                    PanelKey {
-                        pad: root.bar-compact ? 4px : 12px;
-                        text: "SETLISTS";
-                        active: page == 2;
-                        clicked => { page-picked(2); }
-                    }
-                    PanelKey {
-                        pad: root.bar-compact ? 4px : 12px;
-                        text: root.bar-compact ? "STARTERS" : "STARTER RIGS";
-                        active: page == 3;
-                        clicked => { page-picked(3); }
-                    }
-                    PanelKey {
-                        pad: root.bar-compact ? 4px : 12px;
-                        text: "TUNER";
-                        active: page == 4;
-                        clicked => { page-picked(4); }
-                    }
-                    PanelKey {
-                        pad: root.bar-compact ? 4px : 12px;
-                        text: "NECK";
-                        active: page == 7;
-                        clicked => { page-picked(7); }
-                    }
-                    if !T.hw: PanelKey {
-                        pad: root.bar-compact ? 4px : 12px;
-                        text: "PC FX";
-                        active: page == 5;
-                        clicked => { page-picked(5); }
-                    }
-                    PanelKey {
-                        pad: root.bar-compact ? 4px : 12px;
-                        text: "PRACTICE";
-                        active: page == 6;
-                        clicked => { page-picked(6); }
-                    }
-                }
-                Rectangle { horizontal-stretch: 1; }
-
-                // -------- zone 2: engine mode + its device / connection pill
-                VerticalLayout {
-                    alignment: center;
-                    BatToggle {
-                        left-text: "AMP";
-                        right-text: "PC";
-                        left-c: T.amber;
-                        right-c: T.cyan;
-                        left-tip: "Amp: edit the Katana over USB, every change plays on the amp";
-                        right-tip: "PC engine: play through this computer with the built-in amp, cab and effects";
-                        right: !hw-mode;
-                        picked(r) => { mode-picked(!r); }
-                    }
-                }
-                if hw-mode: Inset {
-                    width: hw-row.preferred-width;
-                    hw-row := HorizontalLayout {
-                        padding-left: 14px;
-                        padding-right: connected && busy-text == "" ? 16px : 4px;
-                        spacing: 10px;
-                        VerticalLayout {
-                            alignment: center;
-                            Lamp { size: 11px; c: T.led-red; lit: connected; }
-                        }
-                        // compact: the AMP / PC lever right beside it already names the engine
-                        if !root.bar-compact: Text {
-                            text: "KATANA MkII";
-                            color: T.silk;
-                            font-family: T.display;
-                            font-size: 14px;
-                            font-weight: 700;
-                            letter-spacing: 1px;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            // offline in Amp mode: say where the edits go instead of a bare status
-                            text: (root.bar-compact ? "" : "·  ") + (connected ? "Online"
-                                : conn-text == "Offline" && !root.bar-compact ? "Offline, edits stay in Haze" : conn-text);
-                            color: connected ? T.led-green : T.text-2;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                        if busy-text != "": PillDivider { }
-                        if busy-text != "": Text {
-                            text: busy-text;
-                            color: T.text-2;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                        if busy-text != "" && busy-progress >= 0: VerticalLayout {
-                            alignment: center;
-                            padding-right: 12px;
-                            Rectangle {
-                                width: 72px;
-                                height: 3px;
-                                background: T.line-hi;
-                                Rectangle {
-                                    x: 0;
-                                    width: parent.width * root.busy-progress;
-                                    background: T.accent;
-                                }
-                            }
-                        }
-                        if !connected: PillDivider { }
-                        if !connected: VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: ct.preferred-width + 24px;
-                                height: 28px;
-                                border-radius: 14px;
-                                background: cta.pressed ? T.accent-lo : cta.has-hover ? T.accent-hi : T.accent;
-                                ct := Text {
-                                    text: "Connect";
-                                    color: T.accent-ink;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                }
-                                cta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { connect(); }
-                                }
-                            }
-                        }
-                    }
-                }
-                if !hw-mode: Inset {
-                    width: Math.min(pc-row.preferred-width, root.bar-compact ? 380px : 540px);
-                    pc-row := HorizontalLayout {
-                        padding-left: 14px;
-                        padding-right: 4px;
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            Lamp { size: 11px; c: T.cyan; lit: audio-running; }
-                        }
-                        if !root.bar-compact: Text {
-                            text: "PC ENGINE";
-                            color: T.silk;
-                            font-family: T.display;
-                            font-size: 14px;
-                            font-weight: 700;
-                            letter-spacing: 1px;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            // engine estimate when running (buffers + ring + IR partition), else 2 buffers;
-                            // converter latency of the interface comes on top
-                            // compact: the lamp already says running / stopped
-                            text: (root.bar-compact ? "" : "·  " + (audio-running ? "Running" : "Stopped") + " · ") + round((audio-running ? audio-latency : 2000 * audio-buffer / audio-rate) * 10) / 10 + " ms";
-                            color: audio-running ? T.accent : T.text-2;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                        PillDivider { }
-                        VerticalLayout {
-                            alignment: center;
-                            Pick {
-                                text: "In: " + audio-input;
-                                max-width: root.bar-compact ? 60px : 130px;
-                                clicked => { audio-device-request(true); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Pick {
-                                text: "Out: " + audio-device;
-                                max-width: root.bar-compact ? 60px : 130px;
-                                clicked => { audio-device-request(false); }
-                            }
-                        }
-                        PillDivider { }
-                        VerticalLayout {
-                            alignment: center;
-                            Pick {
-                                text: di-on ? "DI ▶" : "DI";
-                                active: di-on;
-                                clicked => { di-toggled(!di-on); }
-                            }
-                        }
-                    }
-                }
-                Rectangle { horizontal-stretch: 1; }
-
-                // -------- zone 3: meters + library / settings
-                // levels come from the PC engine; in Amp mode they would sit empty
-                if !hw-mode: HorizontalLayout {
-                    spacing: 10px;
-                    VuMeter { label: "IN"; level: in-level; clipped: in-clip; compact: root.bar-compact; }
-                    VuMeter { label: "OUT"; level: out-level; clipped: out-clip; compact: root.bar-compact; }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    RoundKey {
-                        icon: Icons.help;
-                        tip: "Keyboard shortcuts (F1)";
-                        clicked => { show-keys = true; }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    RoundKey {
-                        icon: Icons.gear;
-                        tip: "Settings";
-                        clicked => { settings.show(); }
-                    }
-                }
-            }
-            settings := PopupWindow {
-                x: parent.width - 352px;
-                y: 58px;
-                width: 340px;
-                height: 440px;
-                close-policy: close-on-click-outside;
-                Menu {
-                    VerticalLayout {
-                        padding: 16px;
-                        spacing: 8px;
-                        Text {
-                            text: "APPEARANCE";
-                            color: T.text-2;
-                            font-family: T.mono;
-                            font-size: 10px;
-                            font-weight: 700;
-                            letter-spacing: 1.2px;
-                        }
-                        SettingsRow {
-                            label: "Look";
-                            for k[i] in ["Studio", "Katana panel"]: Pick {
-                                text: k;
-                                active: i == T.skin;
-                                clicked => { skin-picked(i); }
-                            }
-                        }
-                        SettingsRow {
-                            label: "Pedal names";
-                            for k[i] in ["Effect", "Slot"]: Pick {
-                                text: k;
-                                active: (i == 0) == T.effect-names;
-                                clicked => { effect-names-picked(i == 0); }
-                            }
-                        }
-                        SettingsRow {
-                            label: "Help hints";
-                            VerticalLayout {
-                                alignment: center;
-                                Toggle {
-                                    on: T.hints;
-                                    toggled(v) => { hints-toggled(v); }
-                                }
-                            }
-                        }
-                        SettingsRow {
-                            label: "Interface size";
-                            for z in [100, 125, 150]: Pick {
-                                text: z + "%";
-                                active: z == ui-scale;
-                                clicked => { ui-scale-picked(z); }
-                            }
-                        }
-                        Rectangle { height: 6px; }
-                        Text {
-                            text: "PC ENGINE AUDIO";
-                            color: T.text-2;
-                            font-family: T.mono;
-                            font-size: 10px;
-                            font-weight: 700;
-                            letter-spacing: 1.2px;
-                        }
-                        SettingsRow {
-                            label: "Buffer";
-                            for b in [64, 128, 256]: Pick {
-                                text: b;
-                                active: b == audio-buffer;
-                                clicked => { audio-buffer-picked(b); }
-                            }
-                        }
-                        SettingsRow {
-                            label: "Sample rate";
-                            for r in [48000, 96000]: Pick {
-                                text: (r / 1000) + " kHz";
-                                active: r == audio-rate;
-                                clicked => { audio-rate-picked(r); }
-                            }
-                        }
-                        SettingsRow {
-                            label: "Limiter";
-                            VerticalLayout {
-                                alignment: center;
-                                Toggle {
-                                    on: limiter;
-                                    toggled(v) => { limiter-toggled(v); }
-                                }
-                            }
-                        }
-                        SettingsRow {
-                            label: "Host";
-                            Text { text: audio-host; color: T.text; font-size: 12px; vertical-alignment: center; }
-                        }
-                        Text {
-                            text: "Amp mode uses the Katana's own audio path.";
-                            wrap: word-wrap;
-                            color: T.text-3;
-                            font-size: 11px;
-                        }
-                    }
-                }
+            area: root.area;
+            compact: root.bar-compact;
+            library-count: nav.length > 1 ? nav[1].count : "";
+            has-selection: has-selection;
+            ed-name: ed-name;
+            ed-dirty: ed-dirty;
+            ed-live: ed-live;
+            hw-mode: hw-mode;
+            connected: connected;
+            conn-text: conn-text;
+            busy-text: busy-text;
+            busy-progress: busy-progress;
+            audio-running: audio-running;
+            audio-latency: audio-latency;
+            di-on: di-on;
+            in-level: in-level;
+            out-level: out-level;
+            in-clip: in-clip;
+            out-clip: out-clip;
+            area-picked(a) => { root.open-area(a); }
+            mode-picked(h) => { mode-picked(h); }
+            connect => { connect(); }
+            di-toggled(on) => { di-toggled(on); }
+            audio-settings => { settings.show(); }
+            keys => { show-keys = true; }
+            settings => { settings.show(); }
+        }
+        // ================================================= sub-navigation: the pages of the area
+        // the amp rig has one page only while the PC engine is off: nothing to choose
+        if !(root.area == 0 && hw-mode): SubNav {
+            items: root.sub-items;
+            page: page;
+            practice-tab: practice-tab;
+            context: root.sub-context;
+            picked(p, t) => {
+                if t >= 0 { practice-tab-picked(t); }
+                page-picked(p);
             }
         }
 
@@ -733,7 +463,7 @@ export component MainWindow inherits Window {
             vertical-stretch: 1;
             // ============================================= stage: tone header + signal chain
             stage := Rectangle {
-                property <length> deck-h: 346px;
+                property <length> deck-h: 326px;
                 vertical-stretch: 0;
                 min-height: deck-h;
                 max-height: deck-h;
@@ -742,477 +472,81 @@ export component MainWindow inherits Window {
                     art: 0;
                     compact: true;
                     title: "No preset loaded";
-                    body: "Pick one of your presets, or start from a ready-made rig and shape it here.";
+                    body: lib-empty ? "Your library is empty. Start from a ready-made rig and shape it here, or import presets you already have."
+                        : "Pick one of your presets, or start from a ready-made rig and shape it here.";
+                    // the primary button always leads somewhere: with an empty library that is not the picker
                     Btn {
                         primary: true;
-                        text: "Browse presets  ·  Ctrl+K";
-                        clicked => { show-picker = true; }
+                        text: lib-empty ? "Start from a starter rig" : "Browse presets  ·  Ctrl+K";
+                        clicked => { if lib-empty { page-picked(3); } else { show-picker = true; } }
                     }
                     Btn {
-                        text: "Start from a starter rig";
-                        clicked => { page-picked(3); }
+                        text: lib-empty ? "Import presets…" : "Start from a starter rig";
+                        clicked => { if lib-empty { show-import = true; } else { page-picked(3); } }
                     }
                 }
                 if has-selection: VerticalLayout {
                     padding-left: 24px;
                     padding-right: 24px;
-                    padding-top: 16px;
-                    padding-bottom: 18px;
+                    padding-top: 10px;
+                    padding-bottom: 14px;
                     spacing: 0px;
 
                     // ---------- tone header
-                    HorizontalLayout {
-                        height: 58px;
-                        spacing: 10px;
-                        VerticalLayout {
-                            alignment: center;
-                            HorizontalLayout {
-                                spacing: 2px;
-                                IconBtn {
-                                    icon: Icons.chevron-left;
-                                    tip: "Previous preset";
-                                    clicked => { tone-step(-1); }
-                                }
-                                IconBtn {
-                                    icon: Icons.chevron-right;
-                                    tip: "Next preset";
-                                    clicked => { tone-step(1); }
-                                }
-                            }
-                        }
-                        Rectangle { width: 2px; }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 4px;
-                            HorizontalLayout {
-                                spacing: 10px;
-                                TextInput {
-                                    text: ed-name;
-                                    color: T.silk;
-                                    font-family: T.display;
-                                    font-size: 28px;
-                                    font-weight: 700;
-                                    single-line: true;
-                                    accepted => {
-                                        rename(self.text);
-                                        self.clear-focus();
-                                    }
-                                }
-                                Rectangle {
-                                    width: 24px;
-                                    Icon {
-                                        d: Icons.star;
-                                        size: 18px;
-                                        filled: ed-fav;
-                                        tint: ed-fav ? T.accent : T.text-2;
-                                    }
-                                    TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { toggle-fav(); }
-                                    }
-                                }
-                                // quick preset picker window
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: bt.preferred-width + 36px;
-                                        height: 28px;
-                                        border-radius: 6px;
-                                        background: bta.has-hover ? #ffffff10 : #ffffff08;
-                                        border-width: 1px;
-                                        border-color: #ffffff12;
-                                        bt := Text {
-                                            x: 12px;
-                                            text: "BROWSE";
-                                            color: T.silk-2;
-                                            font-family: T.display;
-                                            font-size: 12.5px;
-                                            font-weight: 700;
-                                            letter-spacing: 1px;
-                                        }
-                                        Icon {
-                                            x: parent.width - 22px;
-                                            d: Icons.chevron-down;
-                                            size: 14px;
-                                            tint: T.text-2;
-                                        }
-                                        bta := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { show-picker = true; }
-                                        }
-                                    }
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: ed-amp-name;
-                                    color: T.text-2;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: "·   " + ed-fx-on + " of " + ed-fx-all + " effects on" + (ed-tags == "" ? "" : "   ·   #" + ed-tags);
-                                    color: T.text-2;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                        if ed-dirty: VerticalLayout {
-                            alignment: center;
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Btn {
-                                    compact: true;
-                                    text: "Revert";
-                                    clicked => { revert(); }
-                                }
-                                Btn {
-                                    compact: true;
-                                    text: "Save";
-                                    clicked => { save(); }
-                                }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            HorizontalLayout {
-                                spacing: 2px;
-                                IconBtn {
-                                    icon: Icons.undo;
-                                    enabled: can-undo;
-                                    tip: "Undo (Ctrl+Z)";
-                                    clicked => { undo(); }
-                                }
-                                IconBtn {
-                                    icon: Icons.redo;
-                                    enabled: can-redo;
-                                    tip: "Redo (Ctrl+Y)";
-                                    clicked => { redo(); }
-                                }
-                            }
-                        }
-                        // A/B snapshot compare lives with the preset it compares
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                height: 32px;
-                                width: ab.preferred-width + 6px;
-                                border-radius: 8px;
-                                background: #00000066;
-                                ab := HorizontalLayout {
-                                    x: 3px;
-                                    y: 3px;
-                                    height: 26px;
-                                    spacing: 2px;
-                                    Pick {
-                                        text: "A";
-                                        width: 36px;
-                                        active: ab-slot == 0;
-                                        clicked => { ab-picked(0); }
-                                    }
-                                    Pick {
-                                        text: ab-has-b ? "B" : "+B";
-                                        width: 36px;
-                                        active: ab-slot == 1;
-                                        clicked => { ab-picked(1); }
-                                    }
-                                }
-                            }
-                        }
-                        if connected && hw-mode: VerticalLayout {
-                            alignment: center;
-                            Btn {
-                                primary: true;
-                                compact: true;
-                                text: ed-live ? "Playing on amp" : "Play on amp";
-                                clicked => { audition(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            more-btn := IconBtn {
-                                icon: Icons.more;
-                                filled: true;
-                                tip: "Preset actions";
-                                clicked => { more-menu.show(); }
-                            }
-                        }
-                        more-menu := PopupWindow {
-                            x: parent.width - 236px;
-                            y: 54px;
-                            width: 236px;
-                            height: 6 * 36px + 12px;
-                            Menu {
-                                VerticalLayout {
-                                    padding: 6px;
-                                    MenuItem {
-                                        text: "Write to amp channel…";
-                                        enabled: connected;
-                                        clicked => { show-slot-picker = true; more-menu.close(); }
-                                    }
-                                    MenuItem {
-                                        text: "Edit tags…";
-                                        clicked => { show-tags = true; more-menu.close(); }
-                                    }
-                                    MenuItem {
-                                        text: "Duplicate";
-                                        clicked => { save-copy(); more-menu.close(); }
-                                    }
-                                    MenuItem {
-                                        text: "Export .tsl";
-                                        clicked => { export-tone(); more-menu.close(); }
-                                    }
-                                    MenuItem {
-                                        text: "Revert changes";
-                                        enabled: ed-dirty;
-                                        clicked => { revert(); more-menu.close(); }
-                                    }
-                                    MenuItem {
-                                        text: "Delete (move to trash)";
-                                        danger: true;
-                                        clicked => { delete-tone(); more-menu.close(); }
-                                    }
-                                }
-                            }
-                        }
+                    RigHeader {
+                        nav-title: nav-title;
+                        selected-index: selected-index;
+                        hw-mode: hw-mode;
+                        ab-slot: ab-slot;
+                        ab-has-b: ab-has-b;
+                        connected: connected;
+                        ed-name: ed-name;
+                        ed-fav: ed-fav;
+                        ed-tags: ed-tags;
+                        ed-dirty: ed-dirty;
+                        ed-live: ed-live;
+                        ed-amp-name: ed-amp-name;
+                        ed-fx-on: ed-fx-on;
+                        ed-fx-all: ed-fx-all;
+                        can-undo: can-undo;
+                        can-redo: can-redo;
+                        tone-count: tones.length;
+                        rename(a) => { rename(a); }
+                        toggle-fav() => { toggle-fav(); }
+                        audition() => { audition(); }
+                        save() => { save(); }
+                        save-copy() => { save-copy(); }
+                        revert() => { revert(); }
+                        delete-tone() => { delete-tone(); }
+                        export-tone() => { export-tone(); }
+                        ab-picked(a) => { ab-picked(a); }
+                        tone-step(a) => { tone-step(a); }
+                        undo() => { undo(); }
+                        redo() => { redo(); }
+                        open-picker => { show-picker = true; }
+                        open-slot-picker => { show-slot-picker = true; }
+                        open-tags => { show-tags = true; }
+                        focus-keys => { focus-keys(); }
                     }
 
                     Rectangle { height: 12px; }
 
-                    // ---------- signal chain caption
-                    HorizontalLayout {
-                        height: 22px;
-                        spacing: 10px;
-                        Silk {
-                            text: "SIGNAL CHAIN";
-                            vertical-alignment: center;
-                        }
-                        // current order (preset name when it matches one); opens the chain presets
-                        Rectangle {
-                            width: cn.preferred-width + 34px;
-                            border-radius: 5px;
-                            background: cna.has-hover ? T.hover : transparent;
-                            border-width: 1px;
-                            border-color: cna.has-hover ? T.line-hi : T.line;
-                            HorizontalLayout {
-                                padding-left: 9px;
-                                padding-right: 7px;
-                                spacing: 5px;
-                                cn := Text {
-                                    text: ed-chain-name;
-                                    color: cna.has-hover ? T.text : T.text-2;
-                                    font-size: 12px;
-                                    vertical-alignment: center;
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    Icon { d: Icons.chevron-down; size: 12px; tint: T.text-2; }
-                                }
-                            }
-                            cna := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { chain-menu.show(); }
-                            }
-                            chain-menu := PopupWindow {
-                                x: 0;
-                                y: parent.height + 6px;
-                                width: 540px;
-                                height: chain-presets.length * 58px + 44px;
-                                Menu {
-                                    VerticalLayout {
-                                        padding: 6px;
-                                        Text {
-                                            height: 30px;
-                                            x: 10px;
-                                            text: "CHAIN PRESETS  ·  order only, sounds stay";
-                                            color: T.text-3;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                        for c[i] in chain-presets: Rectangle {
-                                            height: 58px;
-                                            border-radius: 6px;
-                                            background: ca.has-hover ? T.hover : c.current ? T.panel-hi : transparent;
-                                            if c.current: Rectangle { x: 0; y: 10px; width: 3px; height: parent.height - 20px; border-radius: 1.5px; background: T.accent; }
-                                            VerticalLayout {
-                                                padding-left: 14px;
-                                                padding-right: 12px;
-                                                padding-top: 8px;
-                                                padding-bottom: 8px;
-                                                spacing: 2px;
-                                                Text {
-                                                    text: c.name;
-                                                    color: c.current ? T.accent : T.text;
-                                                    font-size: 13px;
-                                                    font-weight: 600;
-                                                }
-                                                Text {
-                                                    text: c.blurb;
-                                                    color: T.text-2;
-                                                    font-size: 11.5px;
-                                                    overflow: elide;
-                                                }
-                                                Text {
-                                                    text: c.flow;
-                                                    color: T.text-3;
-                                                    font-family: T.mono;
-                                                    font-size: 10px;
-                                                    overflow: elide;
-                                                }
-                                            }
-                                            ca := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { chain-preset(i); chain-menu.close(); }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Text {
-                            horizontal-stretch: 1;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                            font-size: 12px;
-                            text: drag-from >= 0 ? (drop-ok[gap] ? "Release to reorder" : "The Katana can't run blocks in this order") : hint-text;
-                            color: drag-from >= 0 ? (drop-ok[gap] ? T.led-green : T.led-red) : hint-zone > 0 ? T.text : T.text-3;
-                        }
-                    }
-                    Rectangle { height: 8px; }
-
-                    // ---------- signal chain
-                    deck := Rectangle {
-                        height: ph + 50px;
-                        border-radius: 14px;
-                        clip: true;
-                        background: T.bg;
-                        drop-shadow-blur: 14px;
-                        drop-shadow-offset-y: 6px;
-                        drop-shadow-color: #00000070;
-                        Felt {
-                            width: parent.width;
-                            height: parent.height;
-                            // recessed tray: inner shadow along the top edge
-                            Rectangle { y: 0; height: 14px; background: @linear-gradient(180deg, #00000080 0%, #00000000 100%); }
-                        }
-                        // hairline edge
-                        Rectangle {
-                            border-radius: 14px;
-                            border-width: 1px;
-                            border-color: #ffffff12;
-                        }
-                        Rectangle {
-                            x: 3px;
-                            y: 3px;
-                            width: parent.width - 6px;
-                            height: parent.height - 6px;
-                            border-radius: 8px;
-                            border-width: 1px;
-                            border-color: #00000080;
-                        }
-                        Rectangle { x: 10px; y: 0; width: parent.width - 20px; height: 1px; background: #ffffff26; }
-                        Flickable {
-                        // scroll only when even the narrowest boxes do not fit
-                        content-width: Math.max(self.width, 2 * rail-w + pedals.length * (72px + 14px));
-                        interactive: drag-from < 0;
-                    board := Rectangle {
-                        x: 0;
-                        y: 0;
-                        width: parent.content-width;
-                        height: parent.height;
-                        init => { root.board-w = self.width; }
-                        changed width => { root.board-w = self.width; }
-                        property <length> py: (self.height - ph) / 2 + 2px;
-                        // cables run between the side jacks
-                        property <length> wy: py + jack-y;
-                        ChainNode {
-                            x: 4px;
-                            y: board.wy - 20px;
-                            text: "IN";
-                            hot: ed-live;
-                        }
-                        ChainNode {
-                            x: board.width - 44px;
-                            y: board.wy - 20px;
-                            text: "OUT";
-                            out: true;
-                            hot: ed-live;
-                        }
-                        if pedals.length > 0: Wire {
-                            x: 44px;
-                            y: board.wy - 1.5px;
-                            width: left + ps / 2 - 44px;
-                            hot: ed-live;
-                        }
-                        if pedals.length > 0: Wire {
-                            x: left + ps / 2 + (pedals.length - 1) * pitch + pw;
-                            y: board.wy - 1.5px;
-                            width: board.width - 44px - self.x;
-                            hot: ed-live;
-                        }
-                        for c[i] in Math.max(0, pedals.length - 1): Wire {
-                            x: left + ps / 2 + i * pitch + pw;
-                            y: board.wy - 1.5px;
-                            width: ps;
-                            hot: ed-live;
-                        }
-                        for p[i] in pedals: PedalView {
-                            x: left + ps / 2 + i * pitch;
-                            y: board.py;
-                            width: pw;
-                            height: ph;
-                            p: p;
-                            selected: i == pedal-selected && insp-open;
-                            ghost: i == drag-from;
-                            clicked => { pedal-clicked(i); }
-                            toggled => { pedal-toggled(i); }
-                            knob-set(k, x) => { pedal-knob-set(i, k, x); }
-                            zone-changed(z) => {
-                                if z > 0 {
-                                    hint-pedal = i;
-                                    hint-zone = z;
-                                } else if hint-pedal == i {
-                                    hint-zone = 0;
-                                }
-                            }
-                            knob-step(k, d) => { pedal-knob-step(i, k, d); }
-                            drag-start => {
-                                drag-from = i;
-                                drag-x = self.x + pw / 2;
-                                pedal-drag-start(i);
-                            }
-                            drag-move(mx) => { drag-x = self.x + mx; }
-                            dropped => {
-                                pedal-dropped(drag-from, gap);
-                                drag-from = -1;
-                            }
-                        }
-                        if drag-from >= 0: Rectangle {
-                            for ok[g] in drop-ok: Rectangle {
-                                border-radius: 1px;
-                                x: left + g * pitch - 1px;
-                                y: board.py - 4px;
-                                width: 2px;
-                                height: ph + 8px;
-                                background: ok ? (g == gap ? T.led-green : T.led-green.with-alpha(0.25)) : (g == gap ? T.led-red : transparent);
-                            }
-                        }
-                        if drag-from >= 0: PedalView {
-                            x: drag-x - pw / 2;
-                            y: board.py;
-                            width: pw;
-                            height: ph;
-                            p: pedals[drag-from];
-                            lifted: true;
-                        }
-                    }
-                        }
+                    SignalChain {
+                        pedals: pedals;
+                        pedal-selected: pedal-selected;
+                        insp-open: insp-open;
+                        drop-ok: drop-ok;
+                        ed-chain-name: ed-chain-name;
+                        ed-live: ed-live;
+                        chain-presets: chain-presets;
+                        knob-sel <=> knob-sel;
+                        chain-preset(i) => { chain-preset(i); }
+                        pedal-clicked(i) => { pedal-clicked(i); }
+                        pedal-toggled(i) => { pedal-toggled(i); }
+                        pedal-drag-start(i) => { pedal-drag-start(i); }
+                        pedal-dropped(a, b) => { pedal-dropped(a, b); }
+                        pedal-knob-set(i, k, x) => { pedal-knob-set(i, k, x); }
+                        pedal-knob-step(i, k, d) => { pedal-knob-step(i, k, d); }
                     }
                     Rectangle { vertical-stretch: 1; }
                 }
@@ -1223,7 +557,7 @@ export component MainWindow inherits Window {
                 vertical-stretch: 1;
                 min-height: 280px;
                 clip: true;
-                if insp-open: Inspector {
+                if insp-open: insp := Inspector {
                     x: 0;
                     y: 12px;
                     width: parent.width;
@@ -1256,18 +590,28 @@ export component MainWindow inherits Window {
                     tap => { root.tap(); }
                     toggle(v) => { insp-toggle(v); }
                     variant-picked(i) => { insp-variant-picked(i); }
-                    type-request => { insp-type-request(); }
+                    type-request => {
+                        opt-x = insp.anchor-x;
+                        opt-y = insp.anchor-y;
+                        opt-anchored = true;
+                        insp-type-request();
+                    }
                     section-picked(i) => { insp-section-picked(i); }
                     param(i, v) => { insp-param(i, v); }
-                    enum-request(i) => { insp-enum-request(i); }
+                    enum-request(i) => {
+                        opt-x = insp.anchor-x;
+                        opt-y = insp.anchor-y;
+                        opt-anchored = true;
+                        insp-enum-request(i);
+                    }
                     family-picked(f) => { amp-family(f); }
                     variation-toggled(v) => { amp-variation(v); }
                     dsp-voicing-picked(v) => { dsp-voicing-picked(v); }
                 }
             }
 
-            // ---------- amp channels, under the inspector (only when an amp is there)
-            if connected: HorizontalLayout {
+            // ---------- amp channels, under the inspector (only when an amp is there to talk to)
+            if connected && hw-mode: HorizontalLayout {
                 height: 48px;
                 padding-top: 8px;
                 spacing: 4px;
@@ -1388,10 +732,13 @@ export component MainWindow inherits Window {
                 neck-dots: neck-dots;
                 neck-live: neck-live;
                 neck-key: neck-key;
-                neck-scale: neck-scale;
+                neck-scales: neck-scales;
+                scale-index: neck-scale-index;
+                neck-notes: neck-notes;
+                live-pc: neck-live-pc;
                 tuning-request => { tuner-tuning-request(); }
                 key-picked(k) => { neck-key-picked(k); }
-                scale-step(d) => { neck-scale-step(d); }
+                scale-picked(i) => { neck-scale-picked(i); }
             }
 
 
@@ -1493,8 +840,12 @@ export component MainWindow inherits Window {
                 show-picker = true;
                 return accept;
             }
-            if e.modifiers.control && (e.text == "1" || e.text == "2" || e.text == "3" || e.text == "4") {
-                page-picked(e.text == "1" ? 0 : e.text == "2" ? 1 : e.text == "3" ? 2 : 3);
+            if e.modifiers.control && (e.text == "1" || e.text == "2" || e.text == "3") {
+                open-area(e.text == "1" ? 0 : e.text == "2" ? 1 : 2);
+                return accept;
+            }
+            if e.modifiers.control && (e.text == "s" || e.text == "S") {
+                if ed-dirty { save(); }
                 return accept;
             }
             if e.modifiers.control && (e.text == "z" || e.text == "Z") {
@@ -1517,6 +868,37 @@ export component MainWindow inherits Window {
                 live-open = true;
                 return accept;
             }
+            // chain by keyboard (Rig): ← → pick a block, Alt+← → move it, Enter bypasses it
+            if page == 0 && pedals.length > 0 && (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                if e.modifiers.alt {
+                    if pedal-selected >= 0 && pedals[pedal-selected].movable {
+                        pedal-dropped(pedal-selected, e.text == Key.LeftArrow ? pedal-selected - 1 : pedal-selected + 2);
+                    }
+                } else {
+                    knob-sel = -1;
+                    pedal-clicked(Math.max(0, Math.min(pedals.length - 1, (pedal-selected < 0 ? (e.text == Key.RightArrow ? -1 : pedals.length) : pedal-selected) + (e.text == Key.LeftArrow ? -1 : 1))));
+                }
+                return accept;
+            }
+            if page == 0 && pedal-selected >= 0 && pedal-selected < pedals.length && !e.modifiers.control && !e.modifiers.alt
+                && (e.text == "1" || e.text == "2" || e.text == "3") {
+                if pedals[pedal-selected].knobs.length >= (e.text == "1" ? 1 : e.text == "2" ? 2 : 3) {
+                    knob-sel = e.text == "1" ? 0 : e.text == "2" ? 1 : 2;
+                }
+                return accept;
+            }
+            if page == 0 && knob-sel >= 0 && pedal-selected >= 0 && (e.text == Key.UpArrow || e.text == Key.DownArrow) {
+                pedal-knob-step(pedal-selected, knob-sel, e.text == Key.UpArrow ? 1 : -1);
+                return accept;
+            }
+            if knob-sel >= 0 && e.text == Key.Escape {
+                knob-sel = -1;
+                return accept;
+            }
+            if page == 0 && (e.text == Key.Return) && pedal-selected >= 0 && pedal-selected < pedals.length && pedals[pedal-selected].has-sw {
+                pedal-toggled(pedal-selected);
+                return accept;
+            }
             if e.text == " " {
                 transport();
                 return accept;
@@ -1526,41 +908,42 @@ export component MainWindow inherits Window {
     }
 
     // ================================================= overlays
-    enum-popup := PopupWindow {
-        x: root.width - 410px;
-        y: 200px;
+    // value lists (model, type, audio device, tuning…): centred over the window like the preset picker,
+    // so the list never lands somewhere unrelated to what was clicked
+    if show-options: OptionsOverlay {
+        options: popup-options;
+        title: popup-title;
+        anchored: opt-anchored;
+        anchor-x: opt-x;
+        anchor-y: opt-y;
+        closed => { show-options = false; opt-anchored = false; }
+        picked(v) => { popup-picked(v); }
+    }
+
+    // settings: appearance and the PC engine's audio, one place
+    settings := PopupWindow {
+        x: root.width - 372px;
+        y: T.bar-h + 4px;
         width: 360px;
-        height: Math.min(root.height - 260px, 50px + popup-options.length * 32px);
-        Menu {
-            VerticalLayout {
-                padding: 8px;
-                spacing: 4px;
-                Label {
-                    text: popup-title;
-                    color: T.accent;
-                    height: 24px;
-                }
-                ListView {
-                    for o in popup-options: Rectangle {
-                        height: 32px;
-                        border-radius: 6px;
-                        background: ota.has-hover ? T.hover : transparent;
-                        Text {
-                            x: 10px;
-                            text: o.label;
-                            color: T.text;
-                            vertical-alignment: center;
-                        }
-                        ota := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                popup-picked(o.value);
-                                enum-popup.close();
-                            }
-                        }
-                    }
-                }
-            }
+        height: 520px;
+        close-policy: close-on-click-outside;
+        SettingsMenu {
+            ui-scale: ui-scale;
+            audio-input: audio-input;
+            audio-device: audio-device;
+            audio-buffer: audio-buffer;
+            audio-rate: audio-rate;
+            limiter: limiter;
+            audio-host: audio-host;
+            skin-picked(i) => { skin-picked(i); }
+            effect-names-picked(v) => { effect-names-picked(v); }
+            hints-toggled(v) => { hints-toggled(v); }
+            ui-scale-picked(z) => { ui-scale-picked(z); }
+            audio-device-request(inp) => { audio-device-request(inp); }
+            audio-buffer-picked(b) => { audio-buffer-picked(b); }
+            audio-rate-picked(r) => { audio-rate-picked(r); }
+            limiter-toggled(v) => { limiter-toggled(v); }
+            close-requested => { settings.close(); }
         }
     }
 
@@ -1592,6 +975,12 @@ export component MainWindow inherits Window {
             show-slot-picker = false;
             confirm-slot = i;
         }
+    }
+
+    if show-unsaved: UnsavedDialog {
+        name: ed-name;
+        dismissed => { unsaved-choice(2); }
+        choice(c) => { unsaved-choice(c); }
     }
 
     if confirm-slot >= 0: ConfirmWrite {
@@ -1694,20 +1083,12 @@ export component MainWindow inherits Window {
         }
     }
 
-    if toast != "": Rectangle {
+    if toast != "": Toast {
         x: (root.width - self.width) / 2;
         y: root.height - self.height - (connected ? 96px : 50px);
-        width: tt.preferred-width + 40px;
-        height: 40px;
-        border-radius: 20px;
-        background: toast-error ? #3a1712 : #1f1c17;
-        border-width: 1px;
-        border-color: toast-error ? T.danger : #ffffff18;
-        drop-shadow-blur: 20px;
-        drop-shadow-color: #000000a0;
-        tt := Text {
-            text: toast;
-            color: T.text;
-        }
+        text: toast;
+        action: toast-action;
+        error: toast-error;
+        action-clicked => { toast-action-clicked(); }
     }
 }

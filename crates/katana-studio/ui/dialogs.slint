@@ -3,14 +3,14 @@ import { Btn, Label } from "widgets.slint";
 import { Slot } from "types.slint";
 import { NavItem } from "library.slint";
 import { ListView } from "std-widgets.slint";
-import { Menu, MenuItem } from "parts.slint";
+import { Menu } from "parts.slint";
 
 /// Modal scrim + centred card; a click on the scrim cancels.
 export component Modal inherits Rectangle {
     in property <length> card-w;
     in property <length> card-h;
     callback dismissed();
-    background: #000000b0;
+    background: T.scrim;
     TouchArea {
         clicked => { root.dismissed(); }
     }
@@ -34,7 +34,7 @@ export component SlotPicker inherits Modal {
         y: 22px;
         text: "Write “" + root.name + "” to channel";
         font-family: T.display;
-        font-size: 22px;
+        font-size: 24px;
         font-weight: 700;
         color: T.silk;
     }
@@ -44,8 +44,8 @@ export component SlotPicker inherits Modal {
         y: 72px + floor((i - 1) / 4) * 66px;
         width: 124px;
         height: 56px;
-        border-radius: 8px;
-        background: pta.has-hover ? T.hover : #ffffff08;
+        border-radius: T.r;
+        background: pta.has-hover ? T.hover : T.fill;
         border-width: 1px;
         border-color: pta.has-hover ? T.accent : transparent;
         VerticalLayout {
@@ -175,7 +175,9 @@ export component AddToSetlist inherits Modal {
         }
         ListView {
             vertical-stretch: 1;
-            for it in nav: MenuItem {
+            for it in nav: Btn {
+                ghost: true;
+                menu: true;
                 height: it.kind == 2 ? 36px : 0px;
                 visible: it.kind == 2;
                 text: it.name + "   ·   " + it.count;
@@ -258,18 +260,18 @@ component KeyCap inherits Rectangle {
     in property <string> text;
     height: 24px;
     width: Math.max(24px, kt.preferred-width + 14px);
-    border-radius: 5px;
-    background: #ffffff08;
+    border-radius: T.r-sm;
+    background: T.fill;
     border-width: 1px;
-    border-color: #ffffff12;
+    border-color: T.edge;
     drop-shadow-offset-y: 2px;
-    drop-shadow-color: #00000080;
-    Rectangle { x: 4px; y: 1px; width: parent.width - 8px; height: 1px; background: #ffffff1c; }
+    drop-shadow-color: T.shadow;
+    Rectangle { x: 4px; y: 1px; width: parent.width - 8px; height: 1px; background: T.edge-hi; }
     kt := Text {
         text: root.text;
         color: T.silk;
         font-family: T.mono;
-        font-size: 11.5px;
+        font-size: 12px;
         font-weight: 700;
     }
 }
@@ -295,7 +297,7 @@ export component KeysDialog inherits Modal {
                     horizontal-stretch: 1;
                     text: "Shortcuts";
                     font-family: T.display;
-                    font-size: 22px;
+                    font-size: 24px;
                     font-weight: 700;
                     color: T.silk;
                 }
@@ -304,13 +306,16 @@ export component KeysDialog inherits Modal {
             HorizontalLayout {
                 spacing: 28px;
                 for col in [
-                    [{ k: ["Ctrl", "K"], d: "Find a preset" }, { k: ["Ctrl", "Z"], d: "Undo" }, { k: ["Ctrl", "Y"], d: "Redo" },
-                     { k: ["Ctrl", "1…4"], d: "Rig / Library / Setlists / Starters" }, { k: ["Ctrl", "L"], d: "Live view" },
-                     { k: ["Space"], d: "Play / stop the DI loop (PC engine)" }, { k: ["F1"], d: "This card" }],
+                    [{ k: ["Ctrl", "K"], d: "Find a preset" }, { k: ["Ctrl", "Z"], d: "Undo" }, { k: ["Ctrl", "Y"], d: "Redo (Ctrl+Shift+Z too)" },
+                     { k: ["Ctrl", "1·2·3"], d: "Play / Library / Practice" }, { k: ["Ctrl", "S"], d: "Save the preset" }, { k: ["Ctrl", "L"], d: "Live view" }, { k: ["Ctrl", "I"], d: "IR library" },
+                     { k: ["Space"], d: "Play / stop the DI loop (PC engine)" }, { k: ["F1"], d: "This card" },
+                     { k: ["Dbl-click"], d: "Editor knob: back to the factory default" }],
                     [{ k: ["Click"], d: "Pedal: open it in the editor" }, { k: ["Footswitch"], d: "Bypass / switch on" },
                      { k: ["Drag", "↕"], d: "Knob on a pedal: turn it" }, { k: ["Scroll"], d: "Knob on a pedal: fine steps" },
-                     { k: ["Drag", "↔"], d: "Pedal: move it in the chain" }, { k: ["← →"], d: "Live view: previous / next song" },
-                     { k: ["Dbl-click"], d: "Card or song: open on the Rig" }]
+                     { k: ["Drag", "↔"], d: "Pedal: move it in the chain" }, { k: ["← →"], d: "Live view: previous / next" },
+                     { k: ["Dbl-click"], d: "Card or song: open on the Rig" },
+                     { k: ["←", "→"], d: "Rig: pick a block" }, { k: ["Alt", "← →"], d: "Rig: move the block" }, { k: ["Enter"], d: "Rig: bypass the block" },
+                     { k: ["1·2·3", "↑ ↓"], d: "Rig: pick a knob, turn it" }]
                 ]: VerticalLayout {
                     horizontal-stretch: 1;
                     spacing: 10px;
@@ -330,7 +335,7 @@ export component KeysDialog inherits Modal {
                             horizontal-stretch: 1;
                             text: r.d;
                             color: T.text-2;
-                            font-size: 12.5px;
+                            font-size: 13px;
                             vertical-alignment: center;
                             wrap: word-wrap;
                         }
@@ -397,7 +402,7 @@ export component T3kKeyDialog inherits Modal {
         Text {
             text: "TONE3000 key";
             font-family: T.display;
-            font-size: 22px;
+            font-size: 24px;
             font-weight: 700;
             color: T.silk;
         }
@@ -405,7 +410,7 @@ export component T3kKeyDialog inherits Modal {
             text: "Paste the publishable key (client ID) from tone3000.com/settings, with http://127.0.0.1:47823/tone3000 added there as a redirect URI. Haze keeps it in tone3000.conf in your library. Never paste the secret key (t3k_cs_…).";
             wrap: word-wrap;
             color: T.text-2;
-            font-size: 12.5px;
+            font-size: 13px;
         }
         Rectangle {
             height: 38px;
@@ -448,6 +453,60 @@ export component T3kKeyDialog inherits Modal {
                 primary: true;
                 text: "Save key";
                 clicked => { root.saved(kin.text); }
+            }
+        }
+    }
+}
+
+/// Leaving a preset (or the app) with edits that are not in the library.
+export component UnsavedDialog inherits Modal {
+    in property <string> name;
+    callback choice(int);
+    card-w: 500px;
+    card-h: 200px;
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.choice(2);
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            Text {
+                text: "Unsaved changes in “" + root.name + "”";
+                font-family: T.display;
+                font-size: 20px;
+                font-weight: 700;
+                color: T.silk;
+                overflow: elide;
+            }
+            Text {
+                text: "Save them to the library first, or discard them and carry on. The amp keeps playing the edited sound until something else is loaded.";
+                wrap: word-wrap;
+                color: T.text-2;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Btn {
+                    text: "Cancel";
+                    clicked => { root.choice(2); }
+                }
+                Btn {
+                    danger: true;
+                    text: "Discard";
+                    clicked => { root.choice(1); }
+                }
+                Btn {
+                    primary: true;
+                    text: "Save";
+                    clicked => { root.choice(0); }
+                }
             }
         }
     }

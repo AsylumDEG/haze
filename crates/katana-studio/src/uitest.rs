@@ -66,6 +66,19 @@ fn ui_flows() {
     assert_eq!(ui.get_pedals().row_data(amp as usize).unwrap().knobs.row_data(2).unwrap().norm, 1.0, "knob drag reaches the face");
     ui.invoke_revert();
 
+    // ---- inspector knob: the row carries the saved value (double-click returns to it)
+    ui.invoke_pedal_clicked(amp);
+    let r0 = ui.get_insp_params().row_data(0).unwrap();
+    assert_eq!(r0.value, r0.saved, "unedited knob equals its saved value");
+    assert!((r0.min..=r0.max).contains(&r0.init.clamp(r0.min, r0.max)), "the row carries a factory default inside its range");
+    let nv = if r0.value + 7 <= r0.max { r0.value + 7 } else { r0.value - 7 };
+    ui.invoke_insp_param(0, nv);
+    let r1 = ui.get_insp_params().row_data(0).unwrap();
+    assert_eq!((r1.value, r1.saved), (nv, r0.saved), "edit moves the value, not the saved one");
+    ui.invoke_insp_param(0, r1.saved);
+    assert!(!ui.get_ed_dirty(), "back at the saved value the preset is clean again");
+    ui.invoke_revert();
+
     // ---- inspector extras: delay tempo sync, EQ curve
     ui.invoke_pedal_clicked(pedal(&ui, "Delay"));
     assert_eq!(ui.get_insp_extra(), 2);
@@ -202,6 +215,125 @@ fn ui_flows() {
     assert_eq!(ui.get_kit_tune(), 6, "tune clamps to ±6 st");
     ui.invoke_kit_set(4, 0);
     assert_eq!(ui.get_kit_fills(), 0);
+
+    // ---- unsaved edits are never thrown away silently
+    ui.invoke_page_picked(1);
+    ui.invoke_sort_picked(0);
+    ui.invoke_tone_clicked(0);
+    let first = ui.get_ed_name().to_string();
+    let amp = pedal(&ui, "Amp");
+    ui.invoke_pedal_knob_step(amp, 0, 1);
+    assert!(ui.get_ed_dirty());
+    ui.invoke_tone_clicked(1);
+    assert!(ui.get_show_unsaved(), "another preset while dirty asks first");
+    assert_eq!(ui.get_ed_name(), first.as_str(), "nothing moved yet");
+    ui.invoke_unsaved_choice(2); // cancel
+    assert!(!ui.get_show_unsaved() && ui.get_ed_dirty() && ui.get_ed_name() == first.as_str());
+    ui.invoke_tone_step(1);
+    assert!(ui.get_show_unsaved(), "prev/next ask too");
+    ui.invoke_unsaved_choice(0); // save, then go
+    assert_ne!(ui.get_ed_name(), first.as_str(), "save then open the next one");
+    assert!(!ui.get_ed_dirty());
+    ui.invoke_tone_clicked(0);
+    assert!(!ui.get_ed_dirty(), "the saved edit is what comes back");
+    ui.invoke_pedal_knob_step(amp, 0, 1);
+    ui.invoke_tone_clicked(1);
+    ui.invoke_unsaved_choice(1); // discard, then go
+    assert!(!ui.get_show_unsaved() && !ui.get_ed_dirty());
+
+    // ---- A/B keeps each side's undo steps
+    ui.invoke_pedal_knob_step(amp, 0, 1);
+    assert!(ui.get_can_undo());
+    ui.invoke_ab_picked(1);
+    assert!(!ui.get_can_undo(), "B starts with its own history");
+    ui.invoke_pedal_knob_step(amp, 1, 1);
+    ui.invoke_ab_picked(0);
+    assert!(ui.get_can_undo(), "A kept its undo step across the flip");
+    ui.invoke_revert();
+
+    // ---- delete is undoable, including its setlist slot
+    ui.invoke_page_picked(2);
+    ui.invoke_nav_clicked(set.clone().into());
+    let before = Library::open(&root).unwrap();
+    let in_set = before.setlists.iter().find(|s| s.id == set).unwrap().tones.clone();
+    ui.invoke_tone_clicked(0);
+    let gone = ui.get_ed_name().to_string();
+    let total = before.tones.len();
+    ui.invoke_delete_tone();
+    assert_eq!(Library::open(&root).unwrap().tones.len(), total - 1);
+    assert_eq!(ui.get_toast_action(), "Undo");
+    ui.invoke_toast_action_clicked();
+    let after = Library::open(&root).unwrap();
+    assert_eq!(after.tones.len(), total, "restored from the trash");
+    assert_eq!(after.setlists.iter().find(|s| s.id == set).unwrap().tones, in_set, "and back in its setlist");
+    assert_eq!(ui.get_ed_name(), gone.as_str());
+
+    // ---- chain by keyboard: arrows pick a block, Alt+arrow moves it, Enter bypasses it
+    ui.invoke_page_picked(0);
+    slint::ComponentHandle::show(&ui).unwrap();
+    window.dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+    let key = |t: slint::platform::Key, alt: bool| {
+        use slint::platform::WindowEvent;
+        let txt: slint::SharedString = t.into();
+        if alt {
+            window.dispatch_event(WindowEvent::KeyPressed { text: slint::platform::Key::Alt.into() });
+        }
+        window.dispatch_event(WindowEvent::KeyPressed { text: txt.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: txt });
+        if alt {
+            window.dispatch_event(WindowEvent::KeyReleased { text: slint::platform::Key::Alt.into() });
+        }
+    };
+    ui.invoke_focus_keys();
+    key(slint::platform::Key::F1, false);
+    assert!(ui.get_show_keys(), "F1 reaches the key scope");
+    ui.set_show_keys(false);
+    ui.invoke_focus_keys();
+    ui.invoke_pedal_clicked(0);
+    let start = ui.get_pedal_selected();
+    key(slint::platform::Key::RightArrow, false);
+    assert_eq!(ui.get_pedal_selected(), start + 1, "Right picks the next block");
+    key(slint::platform::Key::LeftArrow, false);
+    assert_eq!(ui.get_pedal_selected(), start, "Left picks the previous one");
+    // Alt+Right moves the picked block one place down the chain (the drop is deferred a tick). The
+    // Katana only allows some orders, so walk the movable blocks: at least one must move, by one place.
+    let titles = |ui: &MainWindow| ui.get_pedals().iter().map(|p| p.title.to_string()).collect::<Vec<_>>();
+    let mut moved = false;
+    for i in 0..ui.get_pedals().row_count() as i32 {
+        if !ui.get_pedals().row_data(i as usize).unwrap().movable {
+            continue;
+        }
+        ui.invoke_pedal_clicked(i);
+        let before = titles(&ui);
+        key(slint::platform::Key::RightArrow, true);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        slint::platform::update_timers_and_animations();
+        let after = titles(&ui);
+        if after != before {
+            assert_eq!(after[i as usize + 1], before[i as usize], "the block moved one place right");
+            moved = true;
+            ui.invoke_undo();
+            break;
+        }
+    }
+    assert!(moved, "Alt+Right reorders the chain");
+
+    // knob by keyboard: 1 picks the first knob of the selected block, Up turns it, Esc lets go
+    ui.invoke_pedal_clicked(amp);
+    ui.invoke_focus_keys();
+    let norm = |ui: &MainWindow| ui.get_pedals().row_data(amp as usize).unwrap().knobs.row_data(0).unwrap().norm;
+    let n0 = norm(&ui);
+    key(slint::platform::Key::UpArrow, false);
+    assert_eq!(norm(&ui), n0, "Up without a picked knob leaves the knobs alone");
+    window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "1".into() });
+    window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: "1".into() });
+    key(slint::platform::Key::DownArrow, false);
+    assert!(norm(&ui) < n0, "Down turns the picked knob down");
+    key(slint::platform::Key::Escape, false);
+    let n1 = norm(&ui);
+    key(slint::platform::Key::UpArrow, false);
+    assert_eq!(norm(&ui), n1, "Esc releases the knob");
+    ui.invoke_revert();
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&root);

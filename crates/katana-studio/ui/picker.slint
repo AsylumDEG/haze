@@ -1,8 +1,8 @@
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
 import { SearchField } from "widgets.slint";
-import { ToneRow, Essential, Chip, ToneItem } from "library.slint";
-import { Menu, ModeBtn, Well } from "parts.slint";
+import { ToneRow, Essential, ToneItem } from "library.slint";
+import { Menu, Pick, Well } from "parts.slint";
 import { EmptyState } from "art.slint";
 
 /// Quick preset picker: a floating window over the rig, closed by a pick, Esc or a click outside.
@@ -19,7 +19,7 @@ export component Picker inherits Rectangle {
     callback essential-clicked(string);
     callback tone-clicked(int);
 
-    background: #00000090;
+    background: T.scrim;
     TouchArea {
         clicked => { close(); }
     }
@@ -28,8 +28,8 @@ export component Picker inherits Rectangle {
         y: 64px;
         width: 560px;
         height: Math.min(parent.height - 120px, 600px);
-        border-radius: 10px;
-        background: #1C1D22;
+        border-radius: T.r;
+        background: T.overlay;
         TouchArea { }
         FocusScope {
             key-pressed(e) => {
@@ -59,13 +59,13 @@ export component Picker inherits Rectangle {
                             y: 3px;
                             height: 34px;
                             spacing: 2px;
-                            ModeBtn {
+                            Pick {
                                 text: "All";
                                 led: T.accent;
                                 active: nav-selected == "all";
                                 clicked => { nav-clicked("all"); }
                             }
-                            ModeBtn {
+                            Pick {
                                 text: "Favorites";
                                 led: T.accent;
                                 active: nav-selected == "fav";
@@ -80,9 +80,10 @@ export component Picker inherits Rectangle {
                     content-width: ess-row.preferred-width;
                     ess-row := HorizontalLayout {
                         spacing: 6px;
-                        for e in essentials: Chip {
+                        for e in essentials: Pick {
                             text: e.name;
-                            dot: e.color;
+                            led: e.color;
+                            led-on: true;
                             active: e.selected;
                             clicked => {
                                 essential-clicked(e.id);

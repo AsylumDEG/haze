@@ -27,6 +27,19 @@ pub const SCALES: [Scale; 10] = [
     Scale { name: "Notes only", steps: &[] },
 ];
 
+/// Interval names above the root, as guitarists say them.
+const DEGREES: [&str; 12] = ["1", "b2", "2", "b3", "3", "4", "b5", "5", "b6", "6", "b7", "7"];
+
+/// Name of the interval `midi` makes above `key` (pitch class, 0 = C): "1", "b3", "5", ...
+pub fn degree_name(midi: i32, key: i32) -> &'static str {
+    DEGREES[(midi - key).rem_euclid(12) as usize]
+}
+
+/// The notes of `scale` in `key` as (pitch class, interval name), root first.
+pub fn scale_notes(key: i32, scale: &Scale) -> Vec<(i32, &'static str)> {
+    scale.steps.iter().map(|&st| ((key + st).rem_euclid(12), DEGREES[st as usize])).collect()
+}
+
 /// One marked position: string index (0 = lowest), fret (0 = open), and the scale degree
 /// (0 = root), or `None` when the note is outside the scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,6 +118,17 @@ mod tests {
         // below the low E and above the 22nd fret of the high E: nowhere
         assert!(note_positions(STD, 9, &SCALES[0], 39).is_empty());
         assert!(note_positions(STD, 9, &SCALES[0], 64 + FRETS + 1).is_empty());
+    }
+
+    #[test]
+    fn degree_and_scale_notes() {
+        assert_eq!(degree_name(60 + 3, 0), "b3");
+        assert_eq!(degree_name(57, 9), "1");
+        // C# major pentatonic: C# D# F G# A#
+        let n = scale_notes(1, &SCALES[1]);
+        assert_eq!(n.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 3, 5, 8, 10]);
+        assert_eq!(n.iter().map(|x| x.1).collect::<Vec<_>>(), vec!["1", "2", "3", "5", "6"]);
+        assert!(scale_notes(0, &SCALES[9]).is_empty());
     }
 
     #[test]

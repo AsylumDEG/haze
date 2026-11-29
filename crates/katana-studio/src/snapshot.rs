@@ -155,7 +155,7 @@ pub fn render(lib: katana_core::Library, out: &str, tab: i32, hover: Option<(f32
 }
 
 /// Minimal PNG encoder (stored deflate blocks) — avoids an image crate dependency.
-fn png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+pub(crate) fn png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     fn crc(data: &[u8]) -> u32 {
         let mut c = 0xffff_ffffu32;
         for &b in data {

@@ -13,6 +13,16 @@ export struct NeckDot {
     fret: int,
     degree: int,
     label: string,
+    /// interval above the key: "1", "b3", "5", ...
+    deg: string,
+}
+
+/// One note of the chosen scale, for the tiles under the neck.
+export struct NeckNote {
+    name: string,
+    deg: string,
+    /// pitch class, 0 = C
+    pc: int,
 }
 
 export component Neck inherits Rectangle {
@@ -22,6 +32,8 @@ export component Neck inherits Rectangle {
     /// positions of the note being played
     in property <[NeckDot]> live;
     in property <color> lit: T.accent;
+    /// what the dots say: 0 note names, 1 intervals (1 b3 5), 2 nothing
+    in property <int> label-mode: 0;
 
     /// must match `neck::FRETS` in Rust
     property <int> frets: 22;
@@ -58,13 +70,10 @@ export component Neck inherits Rectangle {
         y: 0;
         width: root.board-w;
         height: root.board-h;
-        border-radius: 3px;
+        border-radius: T.r-sm;
         // the tile covers it; the fill is what casts the shadow
-        background: #2A1A12;
+        background: T.ill-2a1a12;
         clip: true;
-        drop-shadow-blur: 16px;
-        drop-shadow-offset-y: 6px;
-        drop-shadow-color: #00000090;
         Image {
             width: parent.width;
             height: parent.height;
@@ -74,11 +83,11 @@ export component Neck inherits Rectangle {
         }
         // rounded-edge shading: the board falls away at the top and bottom edges
         Rectangle {
-            background: @linear-gradient(180deg, #00000066 0%, #00000000 14%, #00000000 86%, #00000080 100%);
+            background: @linear-gradient(180deg, T.ill-00000066 0%, T.ill-00000000 14%, T.ill-00000000 86%, T.ill-00000080 100%);
         }
         // binding
-        Rectangle { y: 0; height: 2px; background: #D9CFBC; }
-        Rectangle { y: parent.height - 2px; height: 2px; background: #B9AE9A; }
+        Rectangle { y: 0; height: 2px; background: T.ill-d9cfbc; }
+        Rectangle { y: parent.height - 2px; height: 2px; background: T.ill-b9ae9a; }
     }
 
     // inlays: single pearl dots, a pair at 12
@@ -87,8 +96,8 @@ export component Neck inherits Rectangle {
         y: root.board-h / 2 - 7px;
         width: 14px;
         height: 14px;
-        border-radius: 7px;
-        background: @radial-gradient(circle, #F4F1EA 0%, #CFC8BB 70%, #A39C90 100%);
+        border-radius: T.r;
+        background: @radial-gradient(circle, T.ill-f4f1ea 0%, T.ill-cfc8bb 70%, T.ill-a39c90 100%);
         opacity: 0.85;
     }
     for k in 2: Rectangle {
@@ -96,8 +105,8 @@ export component Neck inherits Rectangle {
         y: root.edge + (root.board-h - 2 * root.edge) * (k == 0 ? 0.27 : 0.73) - 7px;
         width: 14px;
         height: 14px;
-        border-radius: 7px;
-        background: @radial-gradient(circle, #F4F1EA 0%, #CFC8BB 70%, #A39C90 100%);
+        border-radius: T.r;
+        background: @radial-gradient(circle, T.ill-f4f1ea 0%, T.ill-cfc8bb 70%, T.ill-a39c90 100%);
         opacity: 0.85;
     }
 
@@ -107,7 +116,7 @@ export component Neck inherits Rectangle {
         y: 2px;
         width: 3px;
         height: root.board-h - 4px;
-        background: @linear-gradient(90deg, #8E9096 0%, #EDEEF0 40%, #9A9CA2 75%, #3A3B3F 100%);
+        background: @linear-gradient(90deg, T.ill-8e9096 0%, T.ill-edeef0 40%, T.ill-9a9ca2 75%, T.ill-3a3b3f 100%);
     }
     // nut: bone
     Rectangle {
@@ -115,8 +124,8 @@ export component Neck inherits Rectangle {
         y: -2px;
         width: root.nut-w;
         height: root.board-h + 4px;
-        border-radius: 2px;
-        background: @linear-gradient(90deg, #BFB7A6 0%, #F1ECE0 45%, #D6CEBD 100%);
+        border-radius: T.r-xs;
+        background: @linear-gradient(90deg, T.ill-bfb7a6 0%, T.ill-f1ece0 45%, T.ill-d6cebd 100%);
     }
 
     // ---------------------------------------------------------------- strings
@@ -130,7 +139,7 @@ export component Neck inherits Rectangle {
             y: root.sy(i) + th / 2 + 1px;
             width: root.board-w;
             height: 1px;
-            background: #00000070;
+            background: T.ill-00000070;
         }
         Rectangle {
             x: root.names-w + 4px;
@@ -138,8 +147,8 @@ export component Neck inherits Rectangle {
             width: root.width - root.names-w - 10px;
             height: th;
             background: wound
-                ? @linear-gradient(180deg, #5E5850 0%, #D8D0C2 45%, #6B655C 100%)
-                : @linear-gradient(180deg, #707378 0%, #F2F3F5 45%, #7D8086 100%);
+                ? @linear-gradient(180deg, T.ill-5e5850 0%, T.ill-d8d0c2 45%, T.ill-6b655c 100%)
+                : @linear-gradient(180deg, T.ill-707378 0%, T.ill-f2f3f5 45%, T.ill-7d8086 100%);
         }
         Text {
             x: 0;
@@ -170,20 +179,22 @@ export component Neck inherits Rectangle {
     }
 
     // ---------------------------------------------------------------- scale dots
+    // the root is a solid ivory disc, the other scale notes dark discs with an ivory ring
     for d in root.dots: Rectangle {
         property <bool> is-root: d.degree == 0;
-        x: root.cell(d.fret) - 11px;
-        y: root.sy(d.string) - 11px;
-        width: 22px;
-        height: 22px;
-        border-radius: 11px;
-        background: is-root ? T.accent : #16171BE6;
+        property <length> sz: label-mode == 2 ? (is-root ? 18px : 12px) : (is-root ? 28px : 24px);
+        x: root.cell(d.fret) - sz / 2;
+        y: root.sy(d.string) - sz / 2;
+        width: sz;
+        height: sz;
+        border-radius: T.r-pill;
+        background: is-root ? T.accent : T.ill-16171be6;
         border-width: is-root ? 0 : 1.5px;
-        border-color: T.accent.with-alpha(0.75);
-        Text {
-            text: d.label;
+        border-color: T.accent.with-alpha(0.8);
+        if label-mode != 2: Text {
+            text: label-mode == 1 ? d.deg : d.label;
             color: is-root ? T.accent-ink : T.text;
-            font-size: 10px;
+            font-size: is-root ? 12px : 11px;
             font-weight: 700;
         }
     }
@@ -196,7 +207,7 @@ export component Neck inherits Rectangle {
         height: 44px;
         // glow
         Rectangle {
-            border-radius: 22px;
+            border-radius: T.r-pill;
             background: @radial-gradient(circle, root.lit.with-alpha(0.55) 0%, root.lit.with-alpha(0) 70%);
         }
         Rectangle {
@@ -204,14 +215,14 @@ export component Neck inherits Rectangle {
             y: 8px;
             width: 28px;
             height: 28px;
-            border-radius: 14px;
+            border-radius: T.r-card;
             background: root.lit;
             border-width: 2px;
-            border-color: #FFFFFFCC;
+            border-color: T.ill-ffffffcc;
             Text {
                 text: d.label;
                 color: T.accent-ink;
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 800;
             }
         }

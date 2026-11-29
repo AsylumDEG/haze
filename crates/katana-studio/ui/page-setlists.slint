@@ -3,7 +3,6 @@ import { T } from "theme.slint";
 import { Paper, Plate } from "gear.slint";
 import { Btn, Icons } from "widgets.slint";
 import { ToneRow, NavItem, SetRow, SongRow } from "library.slint";
-import { ToolBtn } from "parts.slint";
 import { EmptyState } from "art.slint";
 
 /// Setlists page: collections column | numbered songs of the selected one.
@@ -47,18 +46,18 @@ export component SetlistsPage inherits HorizontalLayout {
                     text: "SETLISTS";
                     color: T.silk;
                     font-family: T.display;
-                    font-size: 19px;
+                    font-size: 18px;
                     font-weight: 700;
-                    letter-spacing: 1.4px;
+                    letter-spacing: 1.5px;
                     vertical-alignment: center;
                 }
                 Rectangle {
                     width: nt.preferred-width + 24px;
                     height: 30px;
-                    border-radius: 6px;
-                    background: nta.has-hover ? #ffffff10 : #ffffff08;
+                    border-radius: T.r;
+                    background: nta.has-hover ? T.fill-hover : T.fill;
                     border-width: 1px;
-                    border-color: #ffffff12;
+                    border-color: T.edge;
                     nt := Text {
                         text: "+ NEW";
                         color: T.silk;
@@ -87,10 +86,10 @@ export component SetlistsPage inherits HorizontalLayout {
     Rectangle {
         horizontal-stretch: 1;
         if nav-selected != "": Paper {
-            x: 10px;
-            y: 14px;
-            width: parent.width - 20px;
-            height: parent.height - 24px;
+            x: 0px;
+            y: 6px;
+            width: parent.width;
+            height: parent.height - 12px;
         }
         if nav-selected == "": EmptyState {
             art: 1;
@@ -103,10 +102,10 @@ export component SetlistsPage inherits HorizontalLayout {
             }
         }
         if nav-selected != "": VerticalLayout {
-            padding-left: 40px;
-            padding-right: 40px;
-            padding-top: 40px;
-            padding-bottom: 24px;
+            padding-left: 32px;
+            padding-right: 32px;
+            padding-top: 28px;
+            padding-bottom: 20px;
             spacing: 14px;
             HorizontalLayout {
                 height: 52px;
@@ -115,37 +114,61 @@ export component SetlistsPage inherits HorizontalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 3px;
-                    // click the title to rename, Enter saves
-                    TextInput {
-                        text: nav-title;
-                        color: T.text;
-                        font-family: T.display;
-                        font-size: 30px;
-                        font-weight: 700;
-                        single-line: true;
-                        accepted => {
-                            set-rename(self.text);
-                            self.clear-focus();
+                    // the title is a field: underline says so, Enter or leaving it commits, Esc cancels
+                    // (a one-item repeater re-creates it when another setlist opens)
+                    for nm in [nav-title]: Rectangle {
+                        height: 38px;
+                        Rectangle {
+                            x: 0px;
+                            y: parent.height - 2px;
+                            width: Math.max(120px, Math.min(ti.preferred-width + 20px, 520px));
+                            height: ti.has-focus ? 2px : 1px;
+                            background: ti.has-focus ? T.accent : T.line-hi;
+                        }
+                        ti := TextInput {
+                            x: 0px;
+                            width: Math.max(120px, Math.min(self.preferred-width, 500px));
+                            text: nm;
+                            color: T.text;
+                            font-family: T.display;
+                            font-size: 30px;
+                            font-weight: 700;
+                            single-line: true;
+                            accepted => { self.clear-focus(); }
+                            key-pressed(e) => {
+                                if e.text == Key.Escape {
+                                    self.text = nm;
+                                    self.clear-focus();
+                                    return accept;
+                                }
+                                reject
+                            }
+                            changed has-focus => {
+                                if !self.has-focus && self.text != nm && self.text != "" {
+                                    set-rename(self.text);
+                                }
+                            }
                         }
                     }
                     Text {
-                        text: (tones.length == 1 ? "1 preset" : tones.length + " presets") + "  ·  click a song to play it, double-click to edit";
+                        text: (tones.length == 1 ? "1 preset" : tones.length + " presets") + "  ·  click a song to load it, double-click to edit";
                         color: T.text-2;
                         font-size: 12px;
                     }
                 }
                 VerticalLayout {
                     alignment: center;
-                    ToolBtn {
-                        text: "Live";
-                        icon: Icons.chevron-right;
+                    // the setlist's one primary action
+                    Btn {
+                        primary: true;
+                        text: "Go live";
                         enabled: tones.length > 0;
                         clicked => { root.live(); }
                     }
                 }
                 VerticalLayout {
                     alignment: center;
-                    ToolBtn {
+                    Btn {
                         text: "Add current preset";
                         icon: Icons.import;
                         enabled: has-selection;
@@ -154,7 +177,7 @@ export component SetlistsPage inherits HorizontalLayout {
                 }
                 VerticalLayout {
                     alignment: center;
-                    ToolBtn {
+                    Btn {
                         text: "Export";
                         icon: Icons.export;
                         enabled: tones.length > 0;
@@ -186,7 +209,7 @@ export component SetlistsPage inherits HorizontalLayout {
                     compact: true;
                     on-paper: true;
                     title: "No songs yet";
-                    body: "Use + on a preset card in the Library, or load a preset on the Rig and press “Add current preset”.";
+                    body: "Use the + on a preset row in the Library, or load a preset on the Rig and press “Add current preset”.";
                     Btn {
                         text: "Open Library";
                         clicked => { root.browse(); }

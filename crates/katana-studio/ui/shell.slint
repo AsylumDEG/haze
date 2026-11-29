@@ -1,0 +1,370 @@
+// App shell: the top bar (areas, what is loaded, the engine) and the sub-navigation under it.
+// Three areas instead of eight tabs: PLAY (the rig), LIBRARY (presets, setlists, starter rigs) and
+// PRACTICE (drums, looper, trainer, mixer, sound, tuner, neck). Pages keep their numbers; the
+// shell only decides which ones an area groups.
+import { T } from "theme.slint";
+import { Icon, Icons, Btn } from "widgets.slint";
+import { Lamp, BatToggle, VuMeter, Inset, BrandPlate, Groove } from "gear.slint";
+import { Pick, PillDivider } from "parts.slint";
+
+/// One entry of the sub-navigation: label, page, Practice tab (-1 = the page has no tabs).
+export struct SubItem {
+    text: string,
+    page: int,
+    tab: int,
+}
+
+/// Navigation tab: quiet text with an underline when active, optional count badge. `plate` adds a
+/// filled plate behind the active tab (the area switcher in the top bar).
+export component SubTab inherits Rectangle {
+    in property <string> text;
+    in property <string> badge;
+    in property <bool> active;
+    in property <bool> plate: false;
+    /// side padding (narrow top bar: less)
+    in property <length> pad: 14px;
+    callback clicked;
+    width: row.preferred-width + 2 * pad;
+    height: plate ? T.h-md : 32px;
+    border-radius: T.r;
+    background: active && plate ? T.edge : ta.has-hover && !active ? T.fill : transparent;
+    row := HorizontalLayout {
+        x: root.pad;
+        width: parent.width - 2 * root.pad;
+        alignment: start;
+        spacing: 7px;
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: root.active || ta.has-hover ? T.text : T.text-2;
+            font-family: T.display;
+            font-size: 13px;
+            font-weight: root.active ? 700 : 600;
+            letter-spacing: root.plate ? 0.5px : 0px;
+        }
+        if root.badge != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: bt.preferred-width + 10px;
+                height: 17px;
+                border-radius: T.r-pill;
+                background: root.active ? T.accent.with-alpha(0.18) : T.fill-hover;
+                bt := Text {
+                    text: root.badge;
+                    color: root.active ? T.accent-hi : T.text-3;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+            }
+        }
+    }
+    if root.active: Rectangle {
+        x: root.pad;
+        y: parent.height - 2px;
+        width: parent.width - 2 * root.pad;
+        height: 2px;
+        border-radius: T.r-xs;
+        background: T.accent;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TopBar inherits Rectangle {
+    in property <int> area;
+    in property <bool> compact;
+    in property <string> library-count;
+    // what is loaded (shown here on every area but PLAY, whose header already says it)
+    in property <bool> has-selection;
+    in property <string> ed-name;
+    in property <bool> ed-dirty;
+    in property <bool> ed-live;
+    // engine
+    in property <bool> hw-mode;
+    in property <bool> connected;
+    in property <string> conn-text;
+    in property <string> busy-text;
+    in property <float> busy-progress: -1;
+    in property <bool> audio-running;
+    in property <float> audio-latency;
+    in property <bool> di-on;
+    in property <float> in-level;
+    in property <float> out-level;
+    in property <bool> in-clip;
+    in property <bool> out-clip;
+    callback area-picked(int);
+    callback mode-picked(bool);
+    callback connect();
+    callback di-toggled(bool);
+    callback audio-settings();
+    callback keys();
+    callback settings();
+    height: T.bar-h;
+    background: T.chrome;
+    Rectangle { y: parent.height - 1px; height: 1px; background: T.line; }
+
+    HorizontalLayout {
+        padding-left: root.compact ? 14px : 20px;
+        padding-right: root.compact ? 14px : 20px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: root.compact ? 8px : 14px;
+
+        // ------------------------------------------------ areas
+        BrandPlate { compact: root.compact; }
+        Groove { }
+        HorizontalLayout {
+            spacing: 4px;
+            SubTab {
+                plate: true;
+                pad: 14px;
+                text: "PLAY";
+                active: root.area == 0;
+                clicked => { root.area-picked(0); }
+            }
+            SubTab {
+                plate: true;
+                pad: 14px;
+                text: "LIBRARY";
+                badge: root.library-count;
+                active: root.area == 1;
+                clicked => { root.area-picked(1); }
+            }
+            SubTab {
+                plate: true;
+                pad: 14px;
+                text: "PRACTICE";
+                active: root.area == 2;
+                clicked => { root.area-picked(2); }
+            }
+        }
+
+        // ------------------------------------------------ now: the preset that is loaded
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            if root.has-selection && root.area != 0: Rectangle {
+                x: 12px;
+                width: Math.min(parent.width - 12px, row.preferred-width + 24px);
+                height: T.h-md;
+                y: (parent.height - self.height) / 2;
+                border-radius: T.r;
+                background: nta.has-hover ? T.fill-hover : T.fill;
+                border-width: 1px;
+                border-color: T.edge;
+                row := HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    if root.ed-dirty: VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 8px; height: 8px; border-radius: T.r-sm; background: T.accent; }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.ed-name;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        color: T.text;
+                        font-family: T.display;
+                        font-size: 13px;
+                        font-weight: 700;
+                    }
+                    if root.ed-live: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: lv.preferred-width + 14px;
+                            height: 18px;
+                            border-radius: T.r-pill;
+                            background: T.led-red.with-alpha(0.16);
+                            lv := Text {
+                                text: "LIVE";
+                                color: T.live-ink;
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                            }
+                        }
+                    }
+                }
+                nta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.area-picked(0); }
+                }
+            }
+        }
+
+        // ------------------------------------------------ engine: which one is live + its state
+        VerticalLayout {
+            alignment: center;
+            BatToggle {
+                left-text: "AMP";
+                right-text: "PC";
+                left-c: T.amber;
+                right-c: T.cyan;
+                left-tip: "Amp: edit the Katana over USB, every change plays on the amp";
+                right-tip: "PC engine: play through this computer with the built-in amp, cab and effects";
+                right: !root.hw-mode;
+                picked(r) => { root.mode-picked(!r); }
+            }
+        }
+        if root.hw-mode: Inset {
+            width: hw-row.preferred-width;
+            hw-row := HorizontalLayout {
+                padding-left: 14px;
+                padding-right: root.connected ? 16px : 4px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Lamp { size: 11px; c: T.amber; lit: root.connected; }
+                }
+                Text {
+                    // names the device and where edits go when it is not there
+                    text: root.connected ? (root.compact ? "Online" : "KATANA MkII  ·  Online")
+                        : root.conn-text == "Offline" ? (root.compact ? "Offline" : "Offline  ·  edits stay in Haze") : root.conn-text;
+                    color: root.connected ? T.led-green : T.text-2;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                if root.busy-text != "": PillDivider { }
+                if root.busy-text != "": Text {
+                    text: root.busy-text;
+                    color: T.text-2;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                if root.busy-text != "" && root.busy-progress >= 0: VerticalLayout {
+                    alignment: center;
+                    padding-right: 12px;
+                    Rectangle {
+                        width: 72px;
+                        height: 3px;
+                        background: T.line-hi;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * root.busy-progress;
+                            background: T.accent;
+                        }
+                    }
+                }
+                if !root.connected: PillDivider { }
+                if !root.connected: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: ct.preferred-width + 24px;
+                        height: T.h-sm;
+                        border-radius: T.r-pill;
+                        background: cta.pressed ? T.accent-lo : cta.has-hover ? T.accent-hi : T.accent;
+                        ct := Text {
+                            text: "Connect";
+                            color: T.accent-ink;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                        cta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.connect(); }
+                        }
+                    }
+                }
+            }
+        }
+        if !root.hw-mode: Inset {
+            width: pc-row.preferred-width;
+            pc-row := HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 4px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Lamp { size: 11px; c: T.cyan; lit: root.audio-running; }
+                }
+                Text {
+                    // a latency number only while the engine really runs
+                    text: root.audio-running ? round(root.audio-latency * 10) / 10 + " ms" : "Stopped";
+                    color: root.audio-running ? T.cyan : T.led-yellow;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                PillDivider { }
+                VerticalLayout {
+                    alignment: center;
+                    Pick {
+                        text: root.di-on ? "DI ▶" : "DI";
+                        active: root.di-on;
+                        clicked => { root.di-toggled(!root.di-on); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Pick {
+                        text: "Audio";
+                        clicked => { root.audio-settings(); }
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------ meters (PC engine only) + help / settings
+        if !root.hw-mode: HorizontalLayout {
+            spacing: 8px;
+            VuMeter { label: "IN"; level: root.in-level; clipped: root.in-clip; compact: root.compact; }
+            VuMeter { label: "OUT"; level: root.out-level; clipped: root.out-clip; compact: root.compact; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                ghost: true;
+                width: T.h-md;
+                icon: Icons.help;
+                tip: "Keyboard shortcuts (F1)";
+                clicked => { root.keys(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                ghost: true;
+                width: T.h-md;
+                icon: Icons.gear;
+                tip: "Settings";
+                clicked => { root.settings(); }
+            }
+        }
+    }
+}
+
+/// Second row: the pages of the current area, and a context line on the right.
+export component SubNav inherits Rectangle {
+    in property <[SubItem]> items;
+    in property <int> page;
+    in property <int> practice-tab;
+    in property <string> context;
+    callback picked(int, int);
+    height: 36px;
+    background: T.chrome;
+    Rectangle { y: parent.height - 1px; height: 1px; background: T.line; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 20px;
+        spacing: 2px;
+        for it in root.items: VerticalLayout {
+            alignment: center;
+            SubTab {
+                text: it.text;
+                active: root.page == it.page && (it.tab < 0 || it.tab == root.practice-tab);
+                clicked => { root.picked(it.page, it.tab); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: root.context;
+            color: T.text-3;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}

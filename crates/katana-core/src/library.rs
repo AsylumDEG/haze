@@ -67,6 +67,12 @@ pub struct ImportReport {
     pub skipped_setlists: usize,
 }
 
+/// A tone moved to the trash, with the setlist slots it left (see `Library::restore_tone`).
+pub struct Trashed {
+    pub tone: Tone,
+    pub in_sets: Vec<(String, usize)>,
+}
+
 pub struct Library {
     root: PathBuf,
     pub tones: Vec<Tone>,
@@ -232,8 +238,23 @@ impl Library {
         Ok(())
     }
 
+    /// Set a tone's modified time and persist it (fixtures that must not depend on the clock).
+    pub fn set_modified(&mut self, id: &str, ts: u64) -> io::Result<()> {
+        let Some(t) = self.tone_mut(id) else { return Err(io::Error::new(io::ErrorKind::NotFound, id.to_string())) };
+        t.modified = ts;
+        let t = t.clone();
+        self.write_tone(&t)
+    }
+
     /// Move a tone to trash/ and drop it from setlists.
     pub fn trash_tone(&mut self, id: &str) -> io::Result<()> {
+        self.trash_tone_undoable(id).map(|_| ())
+    }
+
+    /// Like `trash_tone`, but returns what `restore_tone` needs to put everything back
+    /// (the tone, and its position in every setlist that held it).
+    pub fn trash_tone_undoable(&mut self, id: &str) -> io::Result<Trashed> {
+        let Some(tone) = self.tone(id).cloned() else { return Err(io::Error::new(io::ErrorKind::NotFound, id.to_string())) };
         let from = self.root.join("tones").join(format!("{id}.json"));
         let to = self.root.join("trash").join(format!("{id}.json"));
         if from.exists() {
@@ -241,15 +262,40 @@ impl Library {
         }
         self.tones.retain(|t| t.id != id);
         let mut touched = vec![];
+        let mut in_sets = vec![];
         for s in &mut self.setlists {
-            let n = s.tones.len();
-            s.tones.retain(|t| t != id);
-            if s.tones.len() != n {
+            if let Some(pos) = s.tones.iter().position(|t| t == id) {
+                in_sets.push((s.id.clone(), pos));
+                s.tones.retain(|t| t != id);
                 touched.push(s.clone());
             }
         }
         for s in touched {
             self.write_setlist(&s)?;
+        }
+        self.reindex();
+        Ok(Trashed { tone, in_sets })
+    }
+
+    /// Undo of `trash_tone_undoable`: the tone file comes back, and so do its setlist slots.
+    pub fn restore_tone(&mut self, t: Trashed) -> io::Result<()> {
+        let id = t.tone.id.clone();
+        let from = self.root.join("trash").join(format!("{id}.json"));
+        let to = self.root.join("tones").join(format!("{id}.json"));
+        if from.exists() {
+            fs::rename(from, to)?;
+        } else {
+            self.write_tone(&t.tone)?;
+        }
+        self.tones.push(t.tone);
+        self.tones.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        for (sid, pos) in t.in_sets {
+            if let Some(s) = self.setlists.iter_mut().find(|s| s.id == sid) {
+                let at = pos.min(s.tones.len());
+                s.tones.insert(at, id.clone());
+                let s = s.clone();
+                self.write_setlist(&s)?;
+            }
         }
         self.reindex();
         Ok(())
@@ -355,6 +401,31 @@ mod tests {
         let t = lib2.tone(&a).unwrap();
         assert_eq!(t.patch.name(), "Renamed");
         assert!(t.favorite);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn trash_then_restore_keeps_setlist_slots() {
+        let dir = std::env::temp_dir().join(format!("katana-lib-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut lib = Library::open(&dir).unwrap();
+        let mut ids = vec![];
+        for n in ["Aaa", "Bbb", "Ccc"] {
+            let mut p = Patch::default();
+            p.set_name(n);
+            ids.push(lib.add_patch(p, "t", "").unwrap().0);
+        }
+        let sl = lib.add_setlist("Gig", SetlistKind::Setlist, ids.clone()).unwrap();
+        let gone = lib.trash_tone_undoable(&ids[1]).unwrap();
+        assert!(lib.tone(&ids[1]).is_none());
+        assert_eq!(lib.setlists.iter().find(|s| s.id == sl).unwrap().tones, vec![ids[0].clone(), ids[2].clone()]);
+        lib.restore_tone(gone).unwrap();
+        assert!(lib.tone(&ids[1]).is_some());
+        assert_eq!(lib.setlists.iter().find(|s| s.id == sl).unwrap().tones, ids);
+        // survives a reopen: file is back in tones/, setlist rewritten
+        let lib2 = Library::open(&dir).unwrap();
+        assert!(lib2.tone(&ids[1]).is_some());
+        assert_eq!(lib2.setlists.iter().find(|s| s.id == sl).unwrap().tones, ids);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

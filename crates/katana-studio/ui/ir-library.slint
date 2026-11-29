@@ -21,20 +21,20 @@ export struct IrRow {
 }
 
 /// Small rounded tag, e.g. the TONE3000 mark on a pack header.
-component Chip inherits Rectangle {
+component Badge inherits Rectangle {
     in property <string> text;
     height: 18px;
     width: ct.preferred-width + 12px;
-    border-radius: 4px;
-    background: #ffffff0c;
+    border-radius: T.r-sm;
+    background: T.fill-hover;
     border-width: 1px;
-    border-color: #ffffff1c;
+    border-color: T.edge-hi;
     ct := Text {
         text: root.text;
         font-family: T.display;
         font-weight: 700;
         font-size: 10px;
-        letter-spacing: 0.6px;
+        letter-spacing: 0.5px;
         color: T.silk-2;
     }
 }
@@ -86,7 +86,7 @@ export component IrLibrary inherits Modal {
                 Text {
                     text: root.tab == 0 ? "IR library" : "Amp captures";
                     font-family: T.display;
-                    font-size: 22px;
+                    font-size: 24px;
                     font-weight: 700;
                     color: T.silk;
                 }
@@ -129,7 +129,7 @@ export component IrLibrary inherits Modal {
 
         Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: T.r;
             background: T.well;
             border-width: 1px;
             border-color: T.line;
@@ -145,7 +145,7 @@ export component IrLibrary inherits Modal {
             ListView {
                 for r in root.rows: Rectangle {
                     height: r.header ? 54px : 32px;
-                    background: r.current ? #ffffff0e : !r.header && ita.has-hover ? #ffffff07 : transparent;
+                    background: r.current ? T.fill-hover : !r.header && ita.has-hover ? T.fill : transparent;
                     if r.header: Rectangle {
                         y: parent.height - 1px;
                         height: 1px;
@@ -166,14 +166,14 @@ export component IrLibrary inherits Modal {
                                     text: r.title;
                                     font-family: T.display;
                                     font-weight: 700;
-                                    font-size: 14.5px;
+                                    font-size: 15px;
                                     color: T.silk;
                                     overflow: elide;
                                     horizontal-stretch: 0;
                                 }
                                 if r.t3k: VerticalLayout {
                                     alignment: center;
-                                    Chip { text: "TONE3000"; }
+                                    Badge { text: "TONE3000"; }
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }

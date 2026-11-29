@@ -1,7 +1,7 @@
 import { T } from "theme.slint";
 import { SearchField, Icons } from "widgets.slint";
-import { ToneRow, Chip, LibraryGrid } from "library.slint";
-import { ModeBtn, Well, ToolBtn, Menu, MenuItem } from "parts.slint";
+import { ToneRow, LibraryGrid } from "library.slint";
+import { Pick, Well, Menu } from "parts.slint";
 import { EmptyState } from "art.slint";
 import { Btn } from "widgets.slint";
 
@@ -41,13 +41,13 @@ export component LibraryPage inherits VerticalLayout {
                 y: 3px;
                 height: 30px;
                 spacing: 2px;
-                ModeBtn {
+                Pick {
                     text: "All";
                     led: T.accent;
                     active: nav-selected == "all";
                     clicked => { nav-clicked("all"); }
                 }
-                ModeBtn {
+                Pick {
                     text: "Favorites";
                     led: T.accent;
                     active: nav-selected == "fav";
@@ -62,18 +62,18 @@ export component LibraryPage inherits VerticalLayout {
             edited(q) => { search(q); }
         }
         Rectangle { horizontal-stretch: 1; }
-        sort-btn := ToolBtn {
+        sort-btn := Btn {
             text: ["Sort: Name", "Sort: Recent", "Sort: Amp"][sort];
             icon: Icons.chevron-down;
             enabled: nav-selected == "all" || nav-selected == "fav";
             clicked => { sort-menu.show(); }
         }
-        ToolBtn {
+        Btn {
             text: "Import";
             icon: Icons.import;
             clicked => { import-request(); }
         }
-        more-btn := ToolBtn {
+        more-btn := Btn {
             icon: Icons.more;
             tip: "Back up amp, export list";
             clicked => { more-menu.show(); }
@@ -89,17 +89,17 @@ export component LibraryPage inherits VerticalLayout {
             interactive: chips.preferred-width > self.width;
             chips := HorizontalLayout {
                 spacing: 6px;
-                for t in [{ id: "", n: "All tones" }, { id: "clean", n: "Clean" }, { id: "crunch", n: "Crunch" },
-                          { id: "lead", n: "Lead" }, { id: "hi-gain", n: "Hi-Gain" }, { id: "ambient", n: "Ambient" }]: Chip {
+                for t in [{ id: "", n: "Any tag" }, { id: "clean", n: "Clean" }, { id: "crunch", n: "Crunch" },
+                          { id: "lead", n: "Lead" }, { id: "hi-gain", n: "Hi-Gain" }, { id: "ambient", n: "Ambient" }]: Pick {
                     text: t.n;
                     active: t.id == tag;
                     clicked => { tag-picked(t.id); }
                 }
                 if user-tags.length > 0: Rectangle {
                     width: 13px;
-                    Rectangle { x: 6px; y: 6px; width: 1px; height: parent.height - 12px; background: #ffffff14; }
+                    Rectangle { x: 6px; y: 6px; width: 1px; height: parent.height - 12px; background: T.fill-press; }
                 }
-                for u in user-tags: Chip {
+                for u in user-tags: Pick {
                     text: "#" + u;
                     active: "#" + u == tag;
                     clicked => { tag-picked("#" + u); }
@@ -122,7 +122,10 @@ export component LibraryPage inherits VerticalLayout {
         Menu {
             VerticalLayout {
                 padding: 6px;
-                for o[i] in ["Name", "Recently edited", "Amp type"]: MenuItem {
+                for o[i] in ["Name", "Recently edited", "Amp type"]: Btn {
+ ghost: true;
+ menu: true;
+ height: 36px;
                     text: (i == sort ? "✓  " : "     ") + o;
                     clicked => { sort-picked(i); }
                 }
@@ -137,12 +140,18 @@ export component LibraryPage inherits VerticalLayout {
         Menu {
             VerticalLayout {
                 padding: 6px;
-                MenuItem {
+                Btn {
+ ghost: true;
+ menu: true;
+ height: 36px;
                     text: "Back up amp channels";
                     enabled: connected;
                     clicked => { backup-amp(); }
                 }
-                MenuItem {
+                Btn {
+ ghost: true;
+ menu: true;
+ height: 36px;
                     text: "Export list…";
                     clicked => { export-list(); }
                 }

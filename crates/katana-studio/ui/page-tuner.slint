@@ -7,6 +7,7 @@
 import { T } from "theme.slint";
 import { Lamp } from "gear.slint";
 import { Pick } from "parts.slint";
+import { Btn } from "widgets.slint";
 
 export struct TunerString {
     note: string,
@@ -16,47 +17,8 @@ export struct TunerString {
     tuned: bool,
 }
 
-export component Seg inherits Rectangle {
-    in property <string> text;
-    in property <bool> active;
-    callback clicked;
-    width: t.preferred-width + 22px;
-    height: 30px;
-    border-radius: 7px;
-    background: active ? T.accent.with-alpha(0.16) : ta.has-hover ? T.hover : transparent;
-    t := Text {
-        text: root.text;
-        color: active ? T.accent-hi : T.text-2;
-        font-size: 12px;
-        font-weight: 600;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-export component Step inherits Rectangle {
-    in property <string> text;
-    callback clicked;
-    width: 30px;
-    height: 30px;
-    border-radius: 7px;
-    background: ta.pressed ? T.well : ta.has-hover ? T.hover : T.panel-hi;
-    Text {
-        text: root.text;
-        color: T.text;
-        font-size: 15px;
-        font-weight: 600;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 export component Group inherits Rectangle {
-    border-radius: 9px;
+    border-radius: T.r;
     background: T.well;
     border-width: 1px;
     border-color: T.line;
@@ -79,12 +41,12 @@ component Peg inherits VerticalLayout {
         if root.active: Rectangle {
             width: 84px;
             height: 84px;
-            border-radius: 42px;
+            border-radius: T.r-pill;
             background: @radial-gradient(circle, root.lit.with-alpha(0.28) 0%, root.lit.with-alpha(0) 70%);
         }
         Rectangle {
-            border-radius: 30px;
-            background: @radial-gradient(circle, #2A2C33 0%, #16171B 100%);
+            border-radius: T.r-pill;
+            background: @radial-gradient(circle, T.panel-hi 0%, T.well 100%);
             border-width: root.active || root.tuned ? 2px : 1px;
             border-color: root.active ? root.lit : root.tuned ? T.led-green.with-alpha(0.8) : T.line-hi;
         }
@@ -141,7 +103,7 @@ component Gauge inherits Rectangle {
         height: root.height;
         viewbox-width: root.w;
         viewbox-height: root.h;
-        stroke: #ffffff10;
+        stroke: T.fill-hover;
         stroke-width: 14px;
         fill: transparent;
         commands: root.arc(-root.span, root.span, root.r);
@@ -189,8 +151,8 @@ component Gauge inherits Rectangle {
         y: root.py(da, root.r - 26) * 1px - self.height / 2;
         width: d;
         height: d;
-        border-radius: d / 2;
-        background: on ? root.lit : i == 10 ? T.led-green.with-alpha(0.6) : major ? #ffffff40 : #ffffff22;
+        border-radius: T.r-pill;
+        background: on ? root.lit : i == 10 ? T.led-green.with-alpha(0.6) : major ? T.sheen : T.edge-hi;
     }
     // labels
     for v in [-50, -25, 0, 25, 50]: Text {
@@ -210,7 +172,7 @@ component Gauge inherits Rectangle {
         y: root.py(root.a, root.r) * 1px - self.height / 2;
         width: 56px;
         height: 56px;
-        border-radius: 28px;
+        border-radius: T.r-pill;
         background: @radial-gradient(circle, root.lit.with-alpha(0.45) 0%, root.lit.with-alpha(0) 70%);
     }
     if root.active: Path {
@@ -246,7 +208,7 @@ component Gauge inherits Rectangle {
         y: (root.cy - root.r * 0.5) * 1px - self.height / 2;
         width: root.r * 0.95 * 1px;
         height: self.width;
-        border-radius: self.width / 2;
+        border-radius: T.r-pill;
         background: @radial-gradient(circle, T.led-green.with-alpha(0.22) 0%, T.led-green.with-alpha(0) 70%);
     }
     nt := Text {
@@ -339,7 +301,7 @@ export component TunerPage inherits VerticalLayout {
             Text {
                 text: "Play one string at a time and let it ring.";
                 color: T.text-2;
-                font-size: 12.5px;
+                font-size: 13px;
             }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -350,12 +312,14 @@ export component TunerPage inherits VerticalLayout {
                 modes := HorizontalLayout {
                     padding: 3px;
                     spacing: 2px;
-                    Seg {
+                    Pick {
+                        segment: true;
                         text: "STRINGS";
                         active: !chromatic;
                         clicked => { mode-picked(false); }
                     }
-                    Seg {
+                    Pick {
+                        segment: true;
                         text: "CHROMATIC";
                         active: chromatic;
                         clicked => { mode-picked(true); }
@@ -378,7 +342,8 @@ export component TunerPage inherits VerticalLayout {
                 refs := HorizontalLayout {
                     padding: 3px;
                     spacing: 6px;
-                    Step {
+                    Btn {
+                        compact: true;
                         text: "−";
                         clicked => { reference-changed(reference - 1); }
                     }
@@ -390,7 +355,8 @@ export component TunerPage inherits VerticalLayout {
                         font-weight: 600;
                         vertical-alignment: center;
                     }
-                    Step {
+                    Btn {
+                        compact: true;
                         text: "+";
                         clicked => { reference-changed(reference + 1); }
                     }
@@ -402,7 +368,7 @@ export component TunerPage inherits VerticalLayout {
             Rectangle {
                 width: mt.preferred-width + 40px;
                 height: 36px;
-                border-radius: 9px;
+                border-radius: T.r;
                 background: mute ? T.led-red.with-alpha(0.14) : mta.has-hover ? T.hover : T.panel-hi;
                 border-width: 1px;
                 border-color: mute ? T.led-red.with-alpha(0.5) : T.line;
@@ -433,7 +399,7 @@ export component TunerPage inherits VerticalLayout {
     Rectangle {
         vertical-stretch: 1;
         border-radius: T.r-card;
-        background: @radial-gradient(circle, #1C1E23 0%, #131418 75%);
+        background: @radial-gradient(circle, T.panel 0%, T.well 75%);
         border-width: 1px;
         border-color: root.in-tune ? T.led-green.with-alpha(0.55) : T.line;
         clip: true;
@@ -444,7 +410,7 @@ export component TunerPage inherits VerticalLayout {
             Text {
                 text: "The tuner listens to the guitar input of the PC engine";
                 color: T.text-2;
-                font-size: 14px;
+                font-size: 15px;
                 horizontal-alignment: center;
             }
             HorizontalLayout {
@@ -452,7 +418,7 @@ export component TunerPage inherits VerticalLayout {
                 Rectangle {
                     width: sw.preferred-width + 28px;
                     height: 34px;
-                    border-radius: 8px;
+                    border-radius: T.r;
                     background: swa.has-hover ? T.cyan.with-alpha(0.22) : T.cyan.with-alpha(0.12);
                     border-width: 1px;
                     border-color: T.cyan.with-alpha(0.45);
@@ -492,7 +458,7 @@ export component TunerPage inherits VerticalLayout {
                 Rectangle {
                     width: min(620px, root.width - 80px);
                     height: 26px;
-                    border-radius: 13px;
+                    border-radius: T.r-pill;
                     background: T.well;
                     border-width: 1px;
                     border-color: root.in-tune ? T.led-green.with-alpha(0.4) : T.line;
@@ -503,8 +469,8 @@ export component TunerPage inherits VerticalLayout {
                         y: 6px;
                         width: period * 0.45;
                         height: parent.height - 12px;
-                        border-radius: 3px;
-                        background: !root.active ? #ffffff10 : root.in-tune ? T.led-green.with-alpha(0.85) : root.lit.with-alpha(0.5);
+                        border-radius: T.r-sm;
+                        background: !root.active ? T.fill-hover : root.in-tune ? T.led-green.with-alpha(0.85) : root.lit.with-alpha(0.5);
                     }
                     // fade the stripes into the ends
                     Rectangle {
@@ -530,9 +496,9 @@ export component TunerPage inherits VerticalLayout {
                     : cents < 0 ? "Tune up  ▲" : "Tune down  ▼";
                 color: !active ? T.text-3 : in-tune ? T.led-green : T.text-2;
                 font-family: T.display;
-                font-size: 14px;
+                font-size: 15px;
                 font-weight: 700;
-                letter-spacing: 0.6px;
+                letter-spacing: 0.5px;
                 horizontal-alignment: center;
             }
         }

@@ -7,5 +7,5 @@ pub mod patch;
 pub mod sysex;
 pub mod tsl;
 
-pub use library::{Library, Setlist, SetlistKind, Tone};
+pub use library::{Library, Setlist, SetlistKind, Tone, Trashed};
 pub use patch::{Led, Patch};

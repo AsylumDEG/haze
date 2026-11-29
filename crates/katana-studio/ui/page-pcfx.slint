@@ -3,6 +3,8 @@
 // controls. The model comes from Rust (`PcFxUi`), which owns ranges and value texts; the page
 // only reports "control n of card c moved to v".
 import { T } from "theme.slint";
+import { Btn } from "widgets.slint";
+import { Pick } from "parts.slint";
 
 export struct PcCtl {
     label: string,
@@ -31,14 +33,14 @@ component Fader inherits Rectangle {
     in property <color> hue;
     callback moved(float);
     height: 26px;
-    border-radius: 6px;
+    border-radius: T.r;
     background: T.well;
     border-width: 1px;
     border-color: ta.has-hover ? T.line-hi : T.line;
     Rectangle {
         x: 0;
         width: max(4px, parent.width * clamp(root.value, 0, 1));
-        border-radius: 6px;
+        border-radius: T.r;
         background: root.hue.with-alpha(0.3);
     }
     Rectangle {
@@ -68,58 +70,19 @@ component Fader inherits Rectangle {
     }
 }
 
-component SegBtn inherits Rectangle {
-    in property <string> text;
-    in property <bool> active;
-    in property <color> hue;
-    callback clicked;
-    height: 24px;
-    border-radius: 5px;
-    background: active ? hue.with-alpha(0.22) : ta.has-hover ? T.hover : transparent;
-    Text {
-        text: root.text;
-        color: root.active ? T.text : T.text-2;
-        font-size: 11px;
-        font-weight: 600;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component Arrow inherits Rectangle {
-    in property <string> text;
-    callback clicked;
-    width: 26px;
-    height: 26px;
-    border-radius: 6px;
-    background: ta.pressed ? T.well : ta.has-hover ? T.hover : T.panel-hi;
-    Text {
-        text: root.text;
-        color: T.text-2;
-        font-size: 13px;
-        font-weight: 700;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 component Card inherits Rectangle {
     in property <PcCard> card;
     in property <bool> engine;
     callback toggled;
     callback set(int, float);
-    border-radius: 14px;
-    background: @linear-gradient(180deg, T.panel-hi 0%, T.panel 100%);
+    border-radius: T.r-card;
+    background: T.panel;
     border-width: 1px;
-    border-color: card.on ? card.hue.with-alpha(0.7) : T.line;
+    border-color: card.on ? T.accent.with-alpha(0.7) : T.line;
     clip: true;
-    // a wash of the card's colour while it runs
+    // a flat wash of the card's colour while it runs
     if root.card.on: Rectangle {
-        background: @radial-gradient(circle, root.card.hue.with-alpha(0.13) 0%, root.card.hue.with-alpha(0) 70%);
+        background: T.accent.with-alpha(0.08);
     }
     VerticalLayout {
         padding: 18px;
@@ -147,16 +110,16 @@ component Card inherits Rectangle {
             if !root.card.latch: Rectangle {
                 width: 58px;
                 height: 28px;
-                border-radius: 14px;
-                background: root.card.on ? root.card.hue.with-alpha(0.85) : T.well;
+                border-radius: T.r-card;
+                background: root.card.on ? T.accent.with-alpha(0.85) : T.well;
                 border-width: 1px;
-                border-color: root.card.on ? root.card.hue : T.line-hi;
+                border-color: root.card.on ? T.accent : T.line-hi;
                 Rectangle {
                     x: root.card.on ? parent.width - self.width - 4px : 4px;
                     width: 20px;
                     height: 20px;
-                    border-radius: 10px;
-                    background: root.card.on ? #fff : T.text-3;
+                    border-radius: T.r;
+                    background: root.card.on ? T.accent-ink : T.text-3;
                     animate x { duration: 120ms; }
                 }
                 TouchArea {
@@ -179,39 +142,44 @@ component Card inherits Rectangle {
                 horizontal-stretch: 1;
                 value: c.value;
                 text: c.text;
-                hue: root.card.hue;
+                hue: T.accent;
                 moved(v) => { root.set(ci, v); }
             }
             if c.kind == 1: Rectangle {
                 horizontal-stretch: 1;
                 height: 30px;
-                border-radius: 7px;
+                border-radius: T.r;
                 background: T.well;
                 border-width: 1px;
                 border-color: T.line;
                 HorizontalLayout {
                     padding: 2px;
                     spacing: 2px;
-                    for o[oi] in c.options: SegBtn {
+                    for o[oi] in c.options: Rectangle {
                         horizontal-stretch: 1;
-                        text: o;
-                        active: oi == c.index;
-                        hue: root.card.hue;
-                        clicked => { root.set(ci, oi); }
+                        Pick {
+                            segment: true;
+                            width: parent.width;
+                            height: parent.height;
+                            text: o;
+                            active: oi == c.index;
+                            clicked => { root.set(ci, oi); }
+                        }
                     }
                 }
             }
             if c.kind == 2: HorizontalLayout {
                 horizontal-stretch: 1;
                 spacing: 6px;
-                Arrow {
+                Btn {
+                    compact: true;
                     text: "‹";
                     clicked => { root.set(ci, max(0, c.index - 1)); }
                 }
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 26px;
-                    border-radius: 6px;
+                    border-radius: T.r;
                     background: T.well;
                     border-width: 1px;
                     border-color: T.line;
@@ -222,7 +190,8 @@ component Card inherits Rectangle {
                         font-weight: 600;
                     }
                 }
-                Arrow {
+                Btn {
+                    compact: true;
                     text: "›";
                     clicked => { root.set(ci, min(c.options.length - 1, c.index + 1)); }
                 }
@@ -232,15 +201,13 @@ component Card inherits Rectangle {
         // latch: the big key you hit while playing
         if root.card.latch: Rectangle {
             height: 52px;
-            border-radius: 10px;
-            background: root.card.on ? root.card.hue.with-alpha(0.85) : lt.pressed ? T.well : lt.has-hover ? T.hover : T.panel-hi;
+            border-radius: T.r;
+            background: root.card.on ? T.accent.with-alpha(0.85) : lt.pressed ? T.well : lt.has-hover ? T.hover : T.panel-hi;
             border-width: 1px;
-            border-color: root.card.on ? root.card.hue : T.line-hi;
-            drop-shadow-blur: root.card.on ? 18px : 0px;
-            drop-shadow-color: root.card.hue.with-alpha(0.5);
+            border-color: root.card.on ? T.accent : T.line-hi;
             Text {
                 text: root.card.latch-text;
-                color: root.card.on ? #fff : T.text;
+                color: root.card.on ? T.accent-ink : T.text;
                 font-family: T.display;
                 font-size: 15px;
                 font-weight: 700;
@@ -271,7 +238,7 @@ export component PcFxPage inherits VerticalLayout {
                 text: "PC FX";
                 color: T.text;
                 font-family: T.display;
-                font-size: 22px;
+                font-size: 24px;
                 font-weight: 700;
             }
             Text {

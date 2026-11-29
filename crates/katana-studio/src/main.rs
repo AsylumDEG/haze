@@ -17,12 +17,14 @@
 //! `haze nam-bench [file.nam|size …]`  offline chain CPU at 48 kHz / 64 frames, modelled amp vs NAM captures
 //! `haze dsp-devices`        list selectable audio inputs / outputs
 //! `haze --png out.png [--tab N] [--hover X,Y] [--size WxH]`  render one frame offscreen (CPU renderer) for visual checks
+//! `haze fixture <dir>`      write the fixed snapshot library to <dir>, for `--png` experiments
 //! `haze snapshot-check <dir> [--update]`  render the fixed views against a fixture library, compare with goldens
 
 // Windows: a GUI exe opens no console window; CLI subcommands attach to the caller's console.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod bench;
 mod check;
 mod panel;
 mod snapshot;
@@ -95,6 +97,19 @@ fn main() {
                 println!("{:<17} {:<18} {}", s.name, s.amp, t.origin);
             }
             println!("— {} brzmień, {} setlist · {}", lib.tones.len(), lib.setlists.len(), lib.root().display());
+        }
+        Some("fixture") => {
+            // the library the snapshot views render against, kept on disk for `--png` experiments
+            let dir = args.get(1).map_or("haze-fixture", String::as_str);
+            match check::fixture(std::path::Path::new(dir)) {
+                Ok(()) => println!("{dir}: fixture library ready (use KATANA_STUDIO_LIBRARY={dir} haze --png out.png)"),
+                Err(e) => eprintln!("fixture: {e}"),
+            }
+        }
+        Some("bench") => {
+            std::env::set_var("KATANA_NO_DEVICE", "1");
+            let (w, h) = args.get(1).and_then(|v| v.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1440, 900));
+            bench::run(lib, w, h);
         }
         Some("snapshot-check") => {
             let dir = args.get(1).filter(|a| !a.starts_with("--")).map_or("crates/katana-studio/tests/golden", String::as_str);
@@ -445,6 +460,7 @@ fn run_gui(lib: Library) {
         eprintln!("app_id: {e}");
     }
     app::App::install(&ui, lib);
+    let _drive = std::env::var_os("HAZE_DRIVE").map(|_| bench::drive_live(&ui));
     ui.run().expect("event loop");
     app::shutdown();
 }

@@ -203,6 +203,7 @@ impl TunerUi {
             fret: p.fret,
             degree: p.degree.map_or(-1, |d| d as i32),
             label: s(haze_dsp::tuner::note_name(p.midi)),
+            deg: s(crate::neck::degree_name(p.midi, self.key)),
         }
     }
 
@@ -215,9 +216,17 @@ impl TunerUi {
         ui.set_neck_strings(ModelRc::new(VecModel::from(names)));
         ui.set_neck_dots(ModelRc::new(VecModel::from(dots)));
         ui.set_neck_key(self.key);
-        ui.set_neck_scale(s(SCALES[self.scale].name));
+        let scales: Vec<SharedString> = SCALES.iter().map(|x| s(x.name)).collect();
+        ui.set_neck_scales(ModelRc::new(VecModel::from(scales)));
+        ui.set_neck_scale_index(self.scale as i32);
+        let notes: Vec<crate::NeckNote> = crate::neck::scale_notes(self.key, &SCALES[self.scale])
+            .iter()
+            .map(|&(pc, deg)| crate::NeckNote { name: s(haze_dsp::tuner::note_name(pc)), deg: s(deg), pc })
+            .collect();
+        ui.set_neck_notes(ModelRc::new(VecModel::from(notes)));
         self.live = None;
         ui.set_neck_live(ModelRc::default());
+        ui.set_neck_live_pc(-1);
     }
 
     /// Light every position of `midi` on the neck (None: nothing). Writes only on a change.
@@ -226,6 +235,7 @@ impl TunerUi {
             return;
         }
         self.live = midi;
+        ui.set_neck_live_pc(midi.map_or(-1, |m| m.rem_euclid(12)));
         let rows: Vec<crate::NeckDot> = match midi {
             Some(m) => crate::neck::note_positions(haze_dsp::tuner::TUNINGS[self.tuning].strings, self.key, &crate::neck::SCALES[self.scale], m)
                 .iter()
@@ -323,6 +333,20 @@ fn input_label(name: Option<&str>, ch: Option<usize>) -> String {
     }
 }
 
+/// What waits behind the "unsaved changes" dialog.
+enum Pending {
+    /// open this tone (and send it to the amp when `audition` and connected)
+    Tone { id: String, audition: bool },
+    /// the window was asked to close
+    Close,
+}
+
+/// What the Undo button of a toast does.
+enum UndoOp {
+    Trash(katana_core::Trashed),
+    Song { set: String, tone: String, pos: usize },
+}
+
 /// Short header label of a cpal device name.
 fn dev_label(name: Option<&str>, none: &str) -> String {
     match name {
@@ -353,6 +377,12 @@ pub struct App {
     saved: Patch,
     /// undo/redo of `edit`; reset when another tone (or the other A/B snapshot) comes up
     hist: History<Patch>,
+    /// undo/redo of the A/B snapshot that is not on screen (swapped in with it)
+    hist_other: History<Patch>,
+    /// a navigation or window close held back until the user decides about unsaved edits
+    pending_nav: Option<Pending>,
+    /// what the toast's Undo button does
+    undo_op: Option<UndoOp>,
     live: Option<String>,
 
     connected: bool,
@@ -534,6 +564,9 @@ impl App {
             edit: Patch::default(),
             saved: Patch::default(),
             hist: History::new(Patch::default()),
+            hist_other: History::new(Patch::default()),
+            pending_nav: None,
+            undo_op: None,
             live: None,
             connected: false,
             slot_names: vec![String::new(); 9],
@@ -654,12 +687,63 @@ impl App {
         let ui = self.ui();
         ui.set_toast(s(msg.into()));
         ui.set_toast_error(error);
+        ui.set_toast_action(SharedString::new());
+        self.undo_op = None;
         let w = self.ui.clone();
         self.toast_timer.start(TimerMode::SingleShot, Duration::from_millis(if error { 6000 } else { 3200 }), move || {
             if let Some(u) = w.upgrade() {
                 u.set_toast(SharedString::new());
             }
         });
+    }
+
+    /// A toast with an Undo button; `op` runs when it is pressed.
+    fn toast_undo(&mut self, msg: impl Into<String>, op: UndoOp) {
+        self.undo_op = Some(op);
+        let ui = self.ui();
+        ui.set_toast(s(msg.into()));
+        ui.set_toast_error(false);
+        ui.set_toast_action(s("Undo"));
+        self.toast_timer.start(TimerMode::SingleShot, Duration::from_millis(8000), || with_app(|a| a.clear_toast()));
+    }
+
+    fn clear_toast(&mut self) {
+        self.undo_op = None;
+        let ui = self.ui();
+        ui.set_toast(SharedString::new());
+        ui.set_toast_action(SharedString::new());
+    }
+
+    fn run_undo(&mut self) {
+        let Some(op) = self.undo_op.take() else { return };
+        match op {
+            UndoOp::Trash(t) => {
+                let id = t.tone.id.clone();
+                if let Err(e) = self.lib.restore_tone(t) {
+                    self.toast(e.to_string(), true);
+                    return;
+                }
+                self.refresh_nav();
+                self.refresh_list();
+                self.select(&id);
+                self.clear_toast();
+                self.toast("Preset restored", false);
+            }
+            UndoOp::Song { set, tone, pos } => {
+                let r = self.lib.update_setlist(&set, |x| {
+                    let at = pos.min(x.tones.len());
+                    x.tones.insert(at, tone.clone());
+                });
+                if let Err(e) = r {
+                    self.toast(e.to_string(), true);
+                    return;
+                }
+                self.refresh_nav();
+                self.refresh_list();
+                self.clear_toast();
+                self.toast("Song put back", false);
+            }
+        }
     }
 
     fn busy(&self, text: &str, progress: f32) {
@@ -709,6 +793,8 @@ impl App {
             live: self.live.as_deref() == Some(id),
             leds: ModelRc::new(VecModel::from(sm.leds.iter().map(|l| led_i(*l)).collect::<Vec<_>>())),
             drive: drive_level(&sm.amp),
+            tags: s(t.tags.join(", ")),
+            edited: s(ymd(t.modified)),
         })
     }
 
@@ -863,6 +949,7 @@ impl App {
         self.edit = t.patch.clone();
         self.saved = t.patch.clone();
         self.hist.reset(self.edit.clone());
+        self.hist_other.reset(self.edit.clone());
         self.refresh_history();
         self.ab_other = None;
         self.ab_slot = 0;
@@ -872,6 +959,73 @@ impl App {
         self.sync_selected_index();
         self.refresh_essentials();
         self.refresh_editor();
+    }
+
+    /// Edits on screen (or in the A/B snapshot that is not) that are not in the library yet.
+    fn has_unsaved(&self) -> bool {
+        self.sel.is_some() && (self.edit != self.saved || self.ab_other.as_ref().is_some_and(|o| *o != self.saved))
+    }
+
+    /// The one way the UI opens another preset: asks first when that would throw edits away.
+    fn go_to(&mut self, id: &str, audition_it: bool) {
+        if self.sel.as_deref() == Some(id) {
+            return;
+        }
+        if self.has_unsaved() {
+            self.pending_nav = Some(Pending::Tone { id: id.to_string(), audition: audition_it });
+            self.ui().set_show_unsaved(true);
+            return;
+        }
+        self.select(id);
+        if audition_it && self.connected {
+            audition(self);
+        }
+    }
+
+    /// Save / Discard / Cancel on the unsaved-changes dialog.
+    fn unsaved_choice(&mut self, choice: i32) {
+        self.ui().set_show_unsaved(false);
+        let Some(pending) = self.pending_nav.take() else { return };
+        if choice == 2 {
+            return;
+        }
+        if choice == 0 {
+            self.save_current();
+            if self.has_unsaved() {
+                return; // saving failed (toast says why): stay
+            }
+        }
+        match pending {
+            Pending::Tone { id, audition: a } => {
+                self.select(&id);
+                if a && self.connected {
+                    audition(self);
+                }
+            }
+            Pending::Close => {
+                Timer::single_shot(Duration::ZERO, || with_app(|a| {
+                    let _ = a.ui().hide();
+                }));
+            }
+        }
+    }
+
+    /// Write the edited patch into the library. When the B snapshot is on screen, B is what gets saved.
+    fn save_current(&mut self) {
+        let Some(id) = self.sel.clone() else { return };
+        let p = self.edit.clone();
+        match self.lib.update_tone(&id, |t| {
+            t.name = p.name();
+            t.patch = p.clone();
+        }) {
+            Ok(()) => {
+                self.saved = self.edit.clone();
+                self.refresh_editor();
+                self.refresh_row(&id);
+                self.toast(if self.ab_slot == 1 { "Saved B to library" } else { "Saved to library" }, false);
+            }
+            Err(e) => self.toast(e.to_string(), true),
+        }
     }
 
     fn refresh_editor(&mut self) {
@@ -1181,6 +1335,8 @@ impl App {
                     // the caption already says "Solo": "Boost", "Level" underneath
                     name: s(param_name(r.param).strip_prefix("Solo ").unwrap_or(&param_name(r.param))),
                     value: v as i32,
+                    saved: self.saved.get(*r) as i32,
+                    init: r.param.init as i32,
                     min: r.param.min as i32,
                     max: r.param.max as i32,
                     display: s(param_text(r.param, v)),
@@ -1250,6 +1406,8 @@ impl App {
                 show_group: show,
                 name: s(param_name(r.param)),
                 value: v as i32,
+                saved: self.saved.get(*r) as i32,
+                    init: r.param.init as i32,
                 min: r.param.min as i32,
                 max: r.param.max as i32,
                 display: s(param_text(r.param, v)),
@@ -2417,17 +2575,20 @@ impl App {
         match self.ab_other.as_mut() {
             None => {
                 self.ab_other = Some(self.edit.clone());
-                self.toast("B is a copy of A. Edit B, compare with A/B", false);
+                // A keeps its undo steps; B starts its own
+                let fresh = History::new(self.edit.clone());
+                self.hist_other = std::mem::replace(&mut self.hist, fresh);
+                self.toast("B is a copy of A. Edit B, then flip A / B to compare. Save stores the one on screen", false);
             }
             Some(other) => {
                 std::mem::swap(&mut self.edit, other);
+                std::mem::swap(&mut self.hist, &mut self.hist_other);
                 if self.is_live() {
                     self.dev.send(Cmd::Audition(Box::new(self.edit.clone())));
                 }
             }
         }
         self.ab_slot = slot;
-        self.hist.reset(self.edit.clone());
         self.refresh_ab();
         self.refresh_editor();
         self.after_edit();
@@ -2756,6 +2917,23 @@ fn drive_level(amp: &str) -> i32 {
     }
 }
 
+/// Unix seconds as `YYYY-MM-DD` (UTC): a stable date, so the library table never changes by itself.
+fn ymd(secs: u64) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + (m <= 2) as i64;
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 fn nice(name: &str) -> String {
     name.split(' ')
         .map(|w| {
@@ -2929,25 +3107,35 @@ fn bind(ui: &MainWindow) {
     // One click = the amp plays it (when connected). Switching tones is the main job.
     ui.on_tone_clicked(|i| with_app(|a| {
         if let Some(id) = a.visible.get(i as usize).cloned() {
-            a.select(&id);
-            if a.connected {
-                audition(a);
-            }
+            a.go_to(&id, true);
         }
     }));
     ui.on_essential_clicked(|id| with_app(|a| {
         let id = id.to_string();
-        a.select(&id);
-        if a.connected {
-            audition(a);
-        }
+        a.go_to(&id, true);
     }));
     ui.on_tone_activated(|i| with_app(|a| {
         if let Some(id) = a.visible.get(i as usize).cloned() {
-            a.select(&id);
-            audition(a);
+            a.go_to(&id, true);
         }
     }));
+    ui.on_unsaved_choice(|c| with_app(|a| a.unsaved_choice(c)));
+    ui.on_toast_action_clicked(|| with_app(|a| a.run_undo()));
+    // the window's own close button / Alt+F4: unsaved edits get the dialog, a clean window closes
+    ui.window().on_close_requested(|| {
+        with_app(|a| {
+            if a.has_unsaved() {
+                a.pending_nav = Some(Pending::Close);
+                a.ui().set_show_unsaved(true);
+            } else {
+                // after this callback returns: hiding inside close-requested would race its own answer
+                Timer::single_shot(Duration::ZERO, || with_app(|a| {
+                    let _ = a.ui().hide();
+                }));
+            }
+        });
+        slint::CloseRequestResponse::KeepWindowShown
+    });
     ui.on_tone_fav(|i| with_app(|a| {
         if let Some(id) = a.visible.get(i as usize).cloned() {
             let _ = a.lib.update_tone(&id, |t| t.favorite = !t.favorite);
@@ -3213,6 +3401,7 @@ fn bind(ui: &MainWindow) {
     ui.on_di_toggled(|on| with_app(|a| a.set_di(on)));
     ui.on_transport(|| with_app(|a| {
         if a.hw {
+            a.toast("Space plays the DI loop or the looper in PC mode", false);
             return;
         }
         if a.ui().get_page() == 6 {
@@ -3346,9 +3535,8 @@ fn bind(ui: &MainWindow) {
         a.tu.save(a.lib.root());
         a.tu.push_neck(&a.ui());
     }));
-    ui.on_neck_scale_step(|d| with_app(|a| {
-        let n = crate::neck::SCALES.len() as i32;
-        a.tu.scale = (a.tu.scale as i32 + d).rem_euclid(n) as usize;
+    ui.on_neck_scale_picked(|i| with_app(|a| {
+        a.tu.scale = (i.max(0) as usize).min(crate::neck::SCALES.len() - 1);
         a.tu.save(a.lib.root());
         a.tu.push_neck(&a.ui());
     }));
@@ -3395,10 +3583,7 @@ fn bind(ui: &MainWindow) {
         let cur = a.sel.as_ref().and_then(|id| a.visible.iter().position(|v| v == id)).map_or(if d > 0 { -1 } else { n }, |i| i as i32);
         let next = (cur + d).rem_euclid(n) as usize;
         let id = a.visible[next].clone();
-        a.select(&id);
-        if a.connected {
-            audition(a);
-        }
+        a.go_to(&id, true);
     }));
     // ---------------------------------------------------------------- setlist editing
     // Rows are addressed by their position in the visible list; the setlist itself is edited
@@ -3454,15 +3639,23 @@ fn bind(ui: &MainWindow) {
     ui.on_song_remove(|i| with_app(|a| {
         let id = a.nav_sel.clone();
         let Some(tid) = a.visible.get(i as usize).cloned() else { return };
+        let mut pos = 0;
+        let mut name = String::new();
         if let Err(e) = a.lib.update_setlist(&id, |x| {
             if let Some(k) = x.tones.iter().position(|t| *t == tid) {
+                pos = k;
                 x.tones.remove(k);
             }
         }) {
             a.toast(e.to_string(), true);
+            return;
+        }
+        if let Some(t) = a.lib.tone(&tid) {
+            name = t.name.clone();
         }
         a.refresh_nav();
         a.refresh_list();
+        a.toast_undo(format!("“{name}” removed from the setlist"), UndoOp::Song { set: id, tone: tid, pos });
     }));
     // Starter rigs: copy the template into the library and open it on the rig
     ui.on_template_use(|i| with_app(|a| {
@@ -3474,11 +3667,8 @@ fn bind(ui: &MainWindow) {
                 a.ui().set_nav_selected(s("all"));
                 a.refresh_nav();
                 a.refresh_list();
-                a.select(&id);
+                a.go_to(&id, true);
                 a.ui().set_page(0);
-                if a.connected {
-                    audition(a);
-                }
                 a.toast(if new { format!("“{}” added to your library", t.name) } else { format!("“{}” is already in your library", t.name) }, false);
             }
             Err(e) => a.toast(e.to_string(), true),
@@ -3536,22 +3726,7 @@ fn bind(ui: &MainWindow) {
         a.ui().set_tag(t);
         a.refresh_list();
     }));
-    ui.on_save(|| with_app(|a| {
-        let Some(id) = a.sel.clone() else { return };
-        let p = a.edit.clone();
-        match a.lib.update_tone(&id, |t| {
-            t.name = p.name();
-            t.patch = p.clone();
-        }) {
-            Ok(()) => {
-                a.saved = a.edit.clone();
-                a.refresh_editor();
-                a.refresh_row(&id);
-                a.toast("Saved to library", false);
-            }
-            Err(e) => a.toast(e.to_string(), true),
-        }
-    }));
+    ui.on_save(|| with_app(|a| a.save_current()));
     ui.on_save_copy(|| with_app(|a| {
         let Some(id) = a.sel.clone() else { return };
         let origin = a.lib.tone(&id).map(|t| t.origin.clone()).unwrap_or_default();
@@ -3587,10 +3762,11 @@ fn bind(ui: &MainWindow) {
         a.after_edit();
     }));
     ui.on_delete_tone(|| with_app(|a| {
-        let Some(id) = a.sel.take() else { return };
+        let Some(id) = a.sel.clone() else { return };
         let name = a.lib.tone(&id).map(|t| t.name.clone()).unwrap_or_default();
-        match a.lib.trash_tone(&id) {
-            Ok(()) => {
+        match a.lib.trash_tone_undoable(&id) {
+            Ok(t) => {
+                a.sel = None;
                 a.refresh_nav();
                 a.refresh_list();
                 if let Some(first) = a.visible.first().cloned() {
@@ -3598,7 +3774,7 @@ fn bind(ui: &MainWindow) {
                 } else {
                     a.refresh_editor();
                 }
-                a.toast(format!("“{name}” moved to trash ({}/trash)", a.lib.root().display()), false);
+                a.toast_undo(format!("“{name}” moved to trash"), UndoOp::Trash(t));
             }
             Err(e) => a.toast(e.to_string(), true),
         }
